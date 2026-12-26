@@ -374,7 +374,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use("QtAgg")
 import matplotlib.pyplot as plt
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QIntValidator, QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -382,16 +382,14 @@ from PySide6.QtWidgets import (
     QCheckBox, QMessageBox, QGroupBox, QColorDialog, QFrame,
     QMainWindow,
     QDialog, QTableWidget, QTableWidgetItem,
-    QListWidget, QAbstractItemView
+    QListWidget, QAbstractItemView, QSizePolicy,
+    QSpinBox, QDoubleSpinBox, QAbstractSpinBox
 )
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
 
-try:
-    import seaborn as sns
-    _HAS_SEABORN = True
-except Exception:
-    _HAS_SEABORN = False
+# Núcleo de plotagem (sem Qt): papéis das colunas, planos e todos os plotters (ver graph_core.py)
+import graph_core as gc
 
 # Módulos irmãos deste script (mesma pasta): versionamento, idioma (PT/EN),
 # preferências persistidas (idioma/tema) e o tema claro/escuro — mesmo
@@ -600,339 +598,6 @@ def load_xy_table(path: str, parent=None) -> pd.DataFrame:
 
     return df
 
-def _series_to_numeric(s: pd.Series) -> pd.Series:
-    # Converts numbers with comma decimal (e.g., "3,14") to float.
-    if s.dtype == object:
-        s2 = s.astype(str).str.strip()
-        # remove NBSP if exists
-        s2 = s2.str.replace("\u00a0", "", regex=False)
-        # decimal comma -> dot
-        s2 = s2.str.replace(",", ".", regex=False)
-        return pd.to_numeric(s2, errors="coerce")
-    return pd.to_numeric(s, errors="coerce")
-
-def _find_group_column(df: pd.DataFrame):
-    """Procura uma coluna de grupos por nome (Class/Classes/Group/Groups)."""
-    targets = {"class", "classes", "group", "groups"}
-    for c in df.columns:
-        if str(c).strip().lower() in targets:
-            return str(c)
-    return None
-
-def extract_x_y(df: pd.DataFrame):
-    """
-    Rules:
-    1) If there is a column named 'X' (case-insensitive), use it as X and the rest as Y.
-    2) Otherwise, if the first column is mostly non-numeric (names), use it as X and the remaining numeric columns as Y.
-    3) Otherwise, X = row index (1..n) and Y = numeric columns.
-    """
-    cols = list(df.columns)
-    cols_lower = {str(c).strip().lower(): c for c in cols}
-
-    # Case 1: explicit X column
-    if "x" in cols_lower:
-        x_col = cols_lower["x"]
-        # Keep X numeric when it mostly is (e.g. an "epoch" index), instead of
-        # always forcing it to string, so Line/Area/Scatter get a real numeric axis.
-        x_num = pd.to_numeric(df[x_col], errors="coerce")
-        if x_num.notna().mean() >= 0.5:
-            x = x_num.to_numpy(dtype=float)
-        else:
-            x = df[x_col].astype(str).to_numpy()
-        ydf = df.drop(columns=[x_col])
-    else:
-        first = df.iloc[:, 0]
-        first_num = pd.to_numeric(first, errors="coerce")
-        non_numeric_ratio = first_num.isna().mean()
-
-        # Case 2: first column looks categorical (names)
-        if non_numeric_ratio >= 0.5:
-            x = first.astype(str).to_numpy()
-            ydf = df.iloc[:, 1:].copy()
-        else:
-            # Case 3: fallback
-            x = np.arange(1, len(df) + 1)
-            ydf = df.copy()
-
-    ydf = ydf.apply(_series_to_numeric)
-    ydf = ydf.dropna(axis=1, how="all")
-
-    if ydf.empty:
-        raise ValueError("No numeric columns found for Y.")
-
-    return x, ydf
-
-def _trendline_xy(ax, xs, ys, trend_mode: str, *, color="#5F5F5F", label=None, linewidth=5):
-    """
-    Aplica trendline em uma série (xs, ys).
-    - Linhas de tendência sempre tracejadas (--) e com cor controlada por 'color'
-    - 'label' (se fornecido) entra na legenda
-    Regras:
-      Linear/Quadratic/Cubic: polyfit 1/2/3
-      Moving Average: média móvel
-      Logarithmic: y = a*ln(x) + b (x > 0)
-      Exponential: y = a*exp(b*x) via ln(y) (y > 0)
-    """
-
-    if not trend_mode or trend_mode == "None":
-        return
-
-    xs = np.asarray(xs, dtype=float)
-    ys = np.asarray(ys, dtype=float)
-
-    m = np.isfinite(xs) & np.isfinite(ys)
-    if m.sum() < 2:
-        return
-
-    xs = xs[m]
-    ys = ys[m]
-
-    order = np.argsort(xs)
-    xs = xs[order]
-    ys = ys[order]
-
-    style = dict(color=color, linestyle="--", linewidth=linewidth, label=label)
-
-    if trend_mode.startswith("Linear"):
-        coeffs = np.polyfit(xs, ys, 1)
-        y_fit = np.polyval(coeffs, xs)
-        ax.plot(xs, y_fit, **style)
-        return
-
-    if trend_mode.startswith("Quadratic"):
-        coeffs = np.polyfit(xs, ys, 2)
-        y_fit = np.polyval(coeffs, xs)
-        ax.plot(xs, y_fit, **style)
-        return
-
-    if trend_mode.startswith("Cubic"):
-        coeffs = np.polyfit(xs, ys, 3)
-        y_fit = np.polyval(coeffs, xs)
-        ax.plot(xs, y_fit, **style)
-        return
-
-    if trend_mode == "Moving Average":
-        window = max(3, len(xs) // 10)
-        y_ma = pd.Series(ys).rolling(window=window, center=True).mean().to_numpy()
-        ax.plot(xs, y_ma, **style)
-        return
-
-    if trend_mode == "Logarithmic":
-        m2 = xs > 0
-        if m2.sum() < 2:
-            return
-        coeffs = np.polyfit(np.log(xs[m2]), ys[m2], 1)
-        y_fit = coeffs[0] * np.log(xs[m2]) + coeffs[1]
-        ax.plot(xs[m2], y_fit, **style)
-        return
-
-    if trend_mode == "Exponential":
-        # y = a*exp(b*x) -> ln(y) = ln(a) + b*x  (requer y > 0)
-        m3 = ys > 0
-        if m3.sum() < 2:
-            return
-        coeffs = np.polyfit(xs[m3], np.log(ys[m3]), 1)
-        b = coeffs[0]
-        ln_a = coeffs[1]
-        y_fit = np.exp(ln_a + b * xs[m3])
-        ax.plot(xs[m3], y_fit, **style)
-        return
-
-def _trend_equation_and_r2(xs, ys, trend_mode: str):
-    """
-    Retorna (texto_equacao, r2) ou (None, None) se não aplicável.
-    Moving Average já deve ter virado "None" no generate_chart.
-    """
-    if not trend_mode or trend_mode == "None":
-        return None, None
-    if trend_mode == "Moving Average":
-        return None, None    
-
-    xs = np.asarray(xs, dtype=float)
-    ys = np.asarray(ys, dtype=float)
-
-    m = np.isfinite(xs) & np.isfinite(ys)
-    if m.sum() < 2:
-        return None, None
-
-    xs = xs[m]
-    ys = ys[m]
-
-    # helper R²
-    def _r2(y_true, y_pred):
-        ss_res = np.sum((y_true - y_pred) ** 2)
-        ss_tot = np.sum((y_true - np.mean(y_true)) ** 2)
-        if ss_tot == 0:
-            return None
-        return 1.0 - (ss_res / ss_tot)
-
-    # -------- Linear / Quadratic / Cubic --------
-    if trend_mode.startswith("Linear"):
-        a, b = np.polyfit(xs, ys, 1)
-        yhat = a * xs + b
-        return f"y = {a:.4g}x + {b:.4g}", _r2(ys, yhat)
-
-    if trend_mode.startswith("Quadratic"):
-        a, b, c = np.polyfit(xs, ys, 2)
-        yhat = a * xs**2 + b * xs + c
-        return f"y = {a:.4g}x² + {b:.4g}x + {c:.4g}", _r2(ys, yhat)
-
-    if trend_mode.startswith("Cubic"):
-        a, b, c, d = np.polyfit(xs, ys, 3)
-        yhat = a * xs**3 + b * xs**2 + c * xs + d
-        return f"y = {a:.4g}x³ + {b:.4g}x² + {c:.4g}x + {d:.4g}", _r2(ys, yhat)
-
-    # -------- Logarithmic: y = a ln(x) + b (x>0) --------
-    if trend_mode == "Logarithmic":
-        m2 = xs > 0
-        if m2.sum() < 2:
-            return None, None
-        a, b = np.polyfit(np.log(xs[m2]), ys[m2], 1)
-        yhat = a * np.log(xs[m2]) + b
-        return f"y = {a:.4g} ln(x) + {b:.4g}", _r2(ys[m2], yhat)
-
-    # -------- Exponential: y = a e^(b x) (y>0) --------
-    if trend_mode == "Exponential":
-        m3 = ys > 0
-        if m3.sum() < 2:
-            return None, None
-        b, ln_a = np.polyfit(xs[m3], np.log(ys[m3]), 1)
-        a = np.exp(ln_a)
-        yhat = a * np.exp(b * xs[m3])
-        return f"y = {a:.4g} e^({b:.4g}x)", _r2(ys[m3], yhat)
-
-    return None, None
-
-def _draw_trend_equations(ax, items, is_3d: bool = False):
-    """
-    Desenha várias equações (lista de tuplas: (texto, cor)) empilhadas.
-    Usa coordenadas do eixo (transAxes) para posição fixa.
-    """
-    if not items:
-        return
-
-    x0 = 0.02
-    y0 = 0.98
-    dy = 0.05  # espaçamento vertical
-
-    for i, (txt, col) in enumerate(items):
-        if not txt:
-            continue
-
-        y = y0 - i * dy
-
-        # Evita sair do quadro: se ficar baixo demais, para
-        if y < 0.02:
-            break
-
-        if is_3d and hasattr(ax, "text2D"):
-            ax.text2D(
-                x0, y, txt,
-                transform=ax.transAxes,
-                ha="left", va="top",
-                fontsize=10,
-                color=col,
-                bbox=dict(boxstyle="round,pad=0.25", facecolor="white", alpha=0.55, edgecolor="none")
-            )
-        else:
-            ax.text(
-                x0, y, txt,
-                transform=ax.transAxes,
-                ha="left", va="top",
-                fontsize=10,
-                color=col,
-                bbox=dict(boxstyle="round,pad=0.25", facecolor="white", alpha=0.55, edgecolor="none")
-            )
-
-def _get_series_colors(n, color_mode, palette_name, single_color):
-    if color_mode.startswith("Single"):
-        return [single_color] * n
-    if _HAS_SEABORN and palette_name in ["Dark2", "Set2", "Set3", "tab10", "tab20", "Paired", "Accent"]:
-        return sns.color_palette(palette_name, n_colors=n)
-    cmap = plt.get_cmap(palette_name)
-    return [cmap(i / max(n - 1, 1)) for i in range(n)]
-
-def _fmt_val(v):
-    try:
-        if v is None or (isinstance(v, float) and np.isnan(v)):
-            return ""
-        # formatação simples e “bonita”
-        if abs(float(v)) >= 1000:
-            return f"{float(v):.0f}"
-        if abs(float(v)) >= 10:
-            return f"{float(v):.2f}".rstrip("0").rstrip(".")
-        return f"{float(v):.3f}".rstrip("0").rstrip(".")
-    except Exception:
-        return str(v)
-
-def _annotate_points(ax, xs, ys, color=None, dx=4, dy=4):
-    # anota valores ao lado do ponto
-    for x, y in zip(xs, ys):
-        if not np.isfinite(y):
-            continue
-        ax.annotate(
-            _fmt_val(y),
-            (x, y),
-            textcoords="offset points",
-            xytext=(dx, dy),
-            ha="left",
-            va="bottom",
-            fontsize=10,
-            weight="bold",
-            color=color
-        )
-
-def _annotate_xy(ax, xs, ys, color="#222222", dx=6, dy=6):
-    """Anota (x, y) para cada ponto com pequeno deslocamento."""
-    for x, y in zip(xs, ys):
-        if not (np.isfinite(x) and np.isfinite(y)):
-            continue
-        ax.annotate(
-            f"({_fmt_val(x)}, {_fmt_val(y)})",
-            (x, y),
-            textcoords="offset points",
-            xytext=(dx, dy),
-            ha="left",
-            va="bottom",
-            fontsize=9,
-            weight="bold",
-            color=color
-        )
-
-def _annotate_points_with_text(ax, xs, ys, texts, color=None, dx=4, dy=4):
-    for x, y, t in zip(xs, ys, texts):
-        if not np.isfinite(y):
-            continue
-        ax.annotate(
-            _fmt_val(t),          # texto (pode ser y original)
-            (x, y),               # posição (pode ser cum)
-            textcoords="offset points",
-            xytext=(dx, dy),
-            ha="left",
-            va="bottom",
-            fontsize=10,
-            weight="bold",
-            color=color
-        )
-
-def _annotate_bars(ax, bars, dy=3):
-    for b in bars:
-        h = b.get_height()
-        if not np.isfinite(h):
-            continue
-        ax.annotate(
-            _fmt_val(h),
-            (b.get_x() + b.get_width() / 2, h),
-            textcoords="offset points",
-            xytext=(0, dy),
-            ha="center",
-            va="bottom",
-            fontsize=12,
-            weight="bold",
-            color="#222222"
-            # color=b.get_facecolor()
-        )
-
 # ==========================================================================================================================================
 # ====================================================== PLOT METHODS ======================================================================
 # ==========================================================================================================================================
@@ -1033,1312 +698,108 @@ class PlotViewer(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Save error", str(e))
 
-# ======= 1D CHARTS =========
-def plot_bar(
-    df: pd.DataFrame,
-    dpi: int,
-    trend_mode: str = "None",
-    show_legend: bool = False,
-    title: str = "",
-    xlabel: str = "",
-    ylabel: str = "",
-    label_mark: bool = False,
-    color_mode: str = "Palette (multi-color)",
-    palette_name: str = "Dark2",
-    single_color: str = "#1f77b4"
-):
-    x, ydf = extract_x_y(df)
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    x_pos = np.arange(len(x))
-    n_series = len(ydf.columns)
-    width = 0.8 / max(n_series, 1)
-
-    # -----------------------------
-    # 1) DRAW BARS (no double-draw)
-    # -----------------------------
-    bars_by_series = []  # keep handles for label_mark and trend line
-
-    # Special case: 1 Y column + palette => color per bar (category)
-    if (not color_mode.startswith("Single")) and (n_series == 1):
-        if _HAS_SEABORN and palette_name in ["Dark2", "Set2", "Set3", "tab10", "tab20", "Paired", "Accent"]:
-            bar_colors = sns.color_palette(palette_name, n_colors=len(x))
-        else:
-            cmap = plt.get_cmap(palette_name)
-            bar_colors = [cmap(i / max(len(x) - 1, 1)) for i in range(len(x))]
-
-        col = ydf.columns[0]
-        y = ydf[col].to_numpy(dtype=float)
-
-        bars = ax.bar(x_pos, y, width=0.8, label=str(col), color=bar_colors)
-        bars_by_series.append((x_pos, y, bars, None))  # (xcenters, y, bars, color)
-
-        if label_mark:
-            _annotate_bars(ax, bars)
-
-    else:
-        # General case: color per series (column)
-        if color_mode.startswith("Single"):
-            series_colors = [single_color] * n_series
-        else:
-            series_colors = _get_series_colors(n_series, "Palette", palette_name, single_color)
-
-        for i, col in enumerate(ydf.columns):
-            y = ydf[col].to_numpy(dtype=float)
-            pos = x_pos - (0.4 - width / 2) + i * width  # center of each bar in grouped layout
-            bars = ax.bar(pos, y, width=width, label=str(col), color=series_colors[i])
-
-            bars_by_series.append((pos, y, bars, series_colors[i]))
-
-            if label_mark:
-                _annotate_bars(ax, bars)
-
-    # -----------------------------
-    # 2) TRENDLINE (numeric x_pos)
-    # -----------------------------
-    if trend_mode != "None":
-        trend_gray = "#5F5F5F"
-        for i, (pos, y, _bars, series_c) in enumerate(bars_by_series):
-            pos = np.asarray(pos, dtype=float)
-            y = np.asarray(y, dtype=float)
-
-            # regra de cor: 1 série -> cinza; >1 séries + palette -> cor da série
-            if n_series == 1:
-                tcolor = trend_gray
-            else:
-                if color_mode.startswith("Palette"):
-                    # se por algum motivo series_c vier None, cai no cinza
-                    tcolor = series_c if series_c is not None else trend_gray
-                else:
-                    tcolor = trend_gray
-
-            # label para aparecer na legenda
-            series_name = str(ydf.columns[i]) if i < len(ydf.columns) else "Y"
-            _trendline_xy(ax, pos, y, trend_mode, color=tcolor, label=f"Trend ({trend_mode})", linewidth=2)
-            # Equações das trendlines (uma por série)
-    if show_legend and trend_mode != "None" and trend_mode != "Moving Average":
-
-        eq_items = []
-        trend_gray = "#5F5F5F"
-        n_series = len(bars_by_series)
-
-        for i, (pos, yvals, _bars, series_c) in enumerate(bars_by_series):
-
-            pos = np.asarray(pos, dtype=float)
-            yvals = np.asarray(yvals, dtype=float)
-
-            # Regra de cor igual à trendline
-            if n_series == 1:
-                tcolor = trend_gray
-            else:
-                if color_mode.startswith("Palette") and series_c is not None:
-                    tcolor = series_c
-                else:
-                    tcolor = trend_gray
-
-            eq, r2 = _trend_equation_and_r2(pos, yvals, trend_mode)
-
-            if eq:
-                if r2 is not None:
-                    eq = f"{eq} (R²={r2:.3f})"
-
-                # nome da série (coluna Y correspondente)
-                series_name = str(ydf.columns[i]) if i < len(ydf.columns) else f"Series {i+1}"
-                eq_items.append((f"{series_name}: {eq}", tcolor))
-
-        _draw_trend_equations(ax, eq_items, is_3d=False)  
-
-    # -----------------------------
-    # 3) Labels/title/legend
-    # -----------------------------
-    if xlabel:
-        ax.set_xlabel(xlabel, fontsize=12, fontweight="bold")
-    if ylabel:
-        ax.set_ylabel(ylabel, fontsize=12, fontweight="bold")
-
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.set_title(title or "Bar Chart", fontsize=14, fontweight="bold")
-
-    ax.set_xticks(x_pos)
-    ax.set_xticklabels([str(v) for v in x], rotation=0, ha="center")
-
-    if show_legend == True:
-        ax.legend()
-
-    plt.tight_layout()
-    return fig
-
-def plot_line(df: pd.DataFrame, dpi: int, trend_mode: str = "None", show_legend: bool = False, title: str = "", xlabel: str = "", ylabel: str = "", label_mark: bool = False,
-              color_mode: str = "Palette (multi-color)",
-              palette_name: str = "Dark2",
-              single_color: str = "#1f77b4"):
-
-    x, ydf = extract_x_y(df)
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    x_is_num = np.issubdtype(np.asarray(x).dtype, np.number)
-    x_plot = np.asarray(x, dtype=float) if x_is_num else np.arange(len(x), dtype=float)
-
-    colors = _get_series_colors(len(ydf.columns), color_mode, palette_name, single_color)
-
-    for i, col in enumerate(ydf.columns):
-        yvals = ydf[col].to_numpy(dtype=float)
-        line = ax.plot(x_plot, yvals, marker="o", label=str(col), color=colors[i])[0]
-        if label_mark:
-            _annotate_points(ax, x_plot, yvals, color=line.get_color())
-
-    if not x_is_num:
-        ax.set_xticks(x_plot)
-        ax.set_xticklabels([str(v) for v in x], rotation=0, ha="center")
-
-    ax.set_title(title or "Line Chart")
-    if xlabel:
-        ax.set_xlabel(xlabel, fontsize=14)
-    if ylabel:
-        ax.set_ylabel(ylabel, fontsize=14)
-
-    ax.spines[["top", "right"]].set_visible(False)
-
-    if trend_mode != "None":
-        trend_gray = "#5F5F5F"
-        n_series = len(ydf.columns)
-
-        for i, col in enumerate(ydf.columns):
-            yvals = ydf[col].to_numpy(dtype=float)
-
-            if n_series == 1:
-                tcolor = trend_gray
-            else:
-                tcolor = colors[i] if color_mode.startswith("Palette") else trend_gray
-
-            _trendline_xy(ax, x_plot, yvals, trend_mode, color=tcolor, label=f"Trend ({col})", linewidth=2)
-
-    # Equações das trendlines (uma por série)
-    if show_legend and trend_mode != "None" and trend_mode != "Moving Average":
-        eq_items = []
-        trend_gray = "#5F5F5F"
-        n_series = len(ydf.columns)
-
-        for i, col in enumerate(ydf.columns):
-            yvals = ydf[col].to_numpy(dtype=float)
-
-            # mesma regra de cor da trendline
-            if n_series == 1:
-                tcolor = trend_gray
-            else:
-                tcolor = colors[i] if color_mode.startswith("Palette") else trend_gray
-
-            eq, r2 = _trend_equation_and_r2(x_plot, yvals, trend_mode)
-            if eq:
-                if r2 is not None:
-                    eq = f"{eq} (R²={r2:.3f})"
-                eq_items.append((f"{col}: {eq}", tcolor))
-
-        _draw_trend_equations(ax, eq_items, is_3d=False)   
-
-    if show_legend == True:
-        ax.legend()
-    plt.tight_layout()
-    return fig
-
-def plot_scatter(
-    df: pd.DataFrame,
-    dpi: int,
-    trend_mode: str = "None",
-    show_legend: bool = False,
-    title: str = "",
-    xlabel: str = "",
-    ylabel: str = "",
-    label_mark: bool = False,
-    color_mode: str = "Palette (multi-color)",
-    palette_name: str = "Dark2",
-    single_color: str = "#1f77b4"
-):
-    x, ydf = extract_x_y(df)
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    x_arr = np.asarray(x)
-    x_is_num = np.issubdtype(x_arr.dtype, np.number)
-    n_series = len(ydf.columns)
-
-    # ==========================================================
-    # CASE 1: X categórico + 1 coluna Y -> cores/legenda por categoria (igual box/violin)
-    # ==========================================================
-    if (not x_is_num) and (n_series == 1):
-        ycol = ydf.columns[0]
-
-        tmp = pd.DataFrame({
-            "X": pd.Series(x).astype(str),
-            "Y": _series_to_numeric(ydf[ycol])
-        }).dropna()
-
-        # categorias preservando ordem de aparição (sem sort)
-        cats = list(pd.unique(tmp["X"]))
-        cat_to_pos = {c: i for i, c in enumerate(cats)}
-
-        # posições numéricas por linha, baseadas na categoria
-        xs = tmp["X"].map(cat_to_pos).to_numpy(dtype=float)
-        ys = tmp["Y"].to_numpy(dtype=float)
-
-        # ---- cores e legenda ----
-        if color_mode.startswith("Single"):
-            # cor única (tudo igual) + legenda simples
-            ax.scatter(xs, ys, color=single_color, alpha=0.85, label=str(ycol))
-            if label_mark:
-                # para 1D faz sentido manter apenas o valor Y
-                _annotate_points(ax, xs, ys, color="#222222", dx=6, dy=6)
-
-        else:
-            # Palette: cor por categoria + legenda por categoria
-            cat_colors = _get_series_colors(len(cats), "Palette", palette_name, single_color)
-            color_map = {c: cat_colors[i] for i, c in enumerate(cats)}
-
-            for c in cats:
-                d = tmp[tmp["X"] == c]
-                xsc = np.full(len(d), cat_to_pos[c], dtype=float)
-                ysc = d["Y"].to_numpy(dtype=float)
-
-                ax.scatter(
-                    xsc, ysc,
-                    color=color_map[c],
-                    alpha=0.85,
-                    label=str(c)
-                )
-
-                if label_mark:
-                    _annotate_points(ax, xsc, ysc, color="#222222", dx=6, dy=6)
-
-        # eixo X categórico (ticks/labels)
-        ax.set_xticks(np.arange(len(cats), dtype=float))
-        ax.set_xticklabels([str(v) for v in cats], rotation=0, ha="center")
-
-        ax.set_title(title or "Scatter Plot")
-        ax.set_xlabel(xlabel or "Category")
-        ax.set_ylabel(ylabel or str(ycol))
-
-        # Trendline (global):
-        if trend_mode != "None":            
-            _trendline_xy(
-                ax,
-                xs,
-                ys,
-                trend_mode,
-                color="#5F5F5F",
-                label=f"Trend ({ycol})",
-                linewidth=2
-            )           
-  
-        if show_legend and trend_mode != "None" and trend_mode != "Moving Average":
-            eq, r2 = _trend_equation_and_r2(xs, ys, trend_mode)
-
-            if eq:
-                if r2 is not None:
-                    eq = f"{eq} (R²={r2:.3f})"
-
-                # 1 série -> mesma cor cinza da trendline
-                eq_items = [(f"{ycol}: {eq}", "#5F5F5F")]
-                _draw_trend_equations(ax, eq_items, is_3d=False)
-
-        ax.spines[["top", "right"]].set_visible(False)
-        if show_legend:
-            ax.legend()
-        plt.tight_layout()
-        return fig
-
-    # ==========================================================
-    # CASE 2: múltiplas colunas Y -> séries (comportamento atual)
-    # ==========================================================
-    # X numérico -> usa x direto
-    # X categórico (sem repetição) -> usa índice (e depois rotula com x)
-    x_plot = np.asarray(x, dtype=float) if x_is_num else np.arange(len(x), dtype=float)
-
-    colors = _get_series_colors(n_series, color_mode, palette_name, single_color)
-
-    for i, col in enumerate(ydf.columns):
-        yvals = ydf[col].to_numpy(dtype=float)
-        ax.scatter(x_plot, yvals, label=str(col), color=colors[i])
-        if label_mark:
-            _annotate_points(ax, x_plot, yvals, color=colors[i], dx=6, dy=6)
-
-    if not x_is_num:
-        ax.set_xticks(x_plot)
-        ax.set_xticklabels([str(v) for v in x], rotation=0, ha="center")
-
-    ax.set_title(title or "Scatter Plot")
-    ax.set_xlabel(xlabel or ("X" if x_is_num else "Category"))
-    ax.set_ylabel(ylabel or "Y")
-
-    # Trendline por série (padrão)
-    if trend_mode != "None":
-        trend_gray = "#5F5F5F"
-        for i, col in enumerate(ydf.columns):
-            yvals = ydf[col].to_numpy(dtype=float)
-
-            if n_series == 1:
-                tcolor = trend_gray
-            else:
-                tcolor = colors[i] if color_mode.startswith("Palette") else trend_gray
-
-            _trendline_xy(ax, x_plot, yvals, trend_mode, color=tcolor, label=f"Trend ({col})", linewidth=2)
-    # Equações das trendlines (uma por série)
-    if show_legend and trend_mode != "None" and trend_mode != "Moving Average":
-        eq_items = []
-        trend_gray = "#5F5F5F"
-        n_series = len(ydf.columns)
-
-        for i, col in enumerate(ydf.columns):
-            yvals = ydf[col].to_numpy(dtype=float)
-
-            # mesma regra de cor da trendline
-            if n_series == 1:
-                tcolor = trend_gray
-            else:
-                tcolor = colors[i] if color_mode.startswith("Palette") else trend_gray
-
-            eq, r2 = _trend_equation_and_r2(x_plot, yvals, trend_mode)
-            if eq:
-                if r2 is not None:
-                    eq = f"{eq} (R²={r2:.3f})"
-                eq_items.append((f"{col}: {eq}", tcolor))
-
-        _draw_trend_equations(ax, eq_items, is_3d=False)   
-            
-
-    ax.spines[["top", "right"]].set_visible(False)
-    if show_legend:
-        ax.legend()
-    plt.tight_layout()
-    return fig
-
-def plot_area_stacked(df: pd.DataFrame, dpi: int, trend_mode: str = "None", show_legend: bool = False, title: str = "", xlabel: str = "", ylabel: str = "", label_mark: bool = False,
-              color_mode: str = "Palette (multi-color)",
-              palette_name: str = "Dark2",
-              single_color: str = "#1f77b4"):
-
-    x, ydf = extract_x_y(df)
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    if color_mode.startswith("Single"):
-        colors = [single_color] * len(ydf.columns)
-    else:
-        colors = _get_series_colors(len(ydf.columns), "Palette", palette_name, single_color)
-
-    x_plot = np.arange(len(x), dtype=float)
-    ax.stackplot(
-        x_plot,
-        *[ydf[c].to_numpy(dtype=float) for c in ydf.columns],
-        labels=[str(c) for c in ydf.columns],
-        colors=colors
-    )
-    ax.set_xticks(x_plot)
-    ax.set_xticklabels([str(v) for v in x])
-    
-    if label_mark:
-        x_plot = np.arange(len(x), dtype=float)
-
-        # Se você ainda está usando stackplot com x (strings), passe a usar x_plot
-        # e depois seta os labels:
-        ax.set_xticks(x_plot)
-        ax.set_xticklabels([str(v) for v in x], rotation=0, ha="center")
-
-        cum = np.zeros(len(x_plot), dtype=float)
-
-        for i, col in enumerate(ydf.columns):
-            yvals = ydf[col].to_numpy(dtype=float)
-            yvals_safe = np.nan_to_num(yvals, nan=0.0)
-
-            cum = cum + yvals_safe  # topo empilhado
-
-            # marcação no TOPO da camada
-            ax.plot(
-                x_plot, cum,
-                marker="o", linestyle="None",
-                markersize=4, color=colors[i]
-            )
-
-            # texto mostra o valor da camada (yvals), mas posicionado no topo (cum)
-            _annotate_points_with_text(ax, x_plot, cum, yvals_safe, color="#222222")
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.set_title(title or "Area Chart (Stacked)")
-    if xlabel:
-        ax.set_xlabel(xlabel, fontsize=14)
-    if ylabel:
-        ax.set_ylabel(ylabel, fontsize=14)
-
-    ax.spines[["top", "right"]].set_visible(False)
-
-    if trend_mode != "None":
-        trend_gray = "#5F5F5F"
-        n_series = len(ydf.columns)
-
-        for i, col in enumerate(ydf.columns):
-            yvals = ydf[col].to_numpy(dtype=float)
-
-            if n_series == 1:
-                tcolor = trend_gray
-            else:
-                tcolor = colors[i] if color_mode.startswith("Palette") else trend_gray
-
-            _trendline_xy(ax, x_plot, yvals, trend_mode, color=tcolor, label=f"Trend ({col})", linewidth=2)
-            # Equações das trendlines (uma por série)
-            if show_legend and trend_mode != "None" and trend_mode != "Moving Average":
-                eq_items = []
-                trend_gray = "#5F5F5F"
-                n_series = len(ydf.columns)
-
-                for i, col in enumerate(ydf.columns):
-                    yvals = ydf[col].to_numpy(dtype=float)
-
-                    # mesma regra de cor da trendline
-                    if n_series == 1:
-                        tcolor = trend_gray
-                    else:
-                        tcolor = colors[i] if color_mode.startswith("Palette") else trend_gray
-
-                    eq, r2 = _trend_equation_and_r2(x_plot, yvals, trend_mode)
-                    if eq:
-                        if r2 is not None:
-                            eq = f"{eq} (R²={r2:.3f})"
-                        eq_items.append((f"{col}: {eq}", tcolor))
-
-                _draw_trend_equations(ax, eq_items, is_3d=False)   
-
-    if show_legend == True:
-        ax.legend()
-    plt.tight_layout()
-    return fig
-
-def plot_area_overlapped(
-    df: pd.DataFrame,
-    dpi: int,
-    trend_mode: str = "None",
-    show_legend: bool = False,
-    label_mark: bool = False,
-    title: str = "",
-    xlabel: str = "",
-    ylabel: str = "",
-    color_mode: str = "Palette (multi-color)",
-    palette_name: str = "Dark2",
-    single_color: str = "#1f77b4"
-):
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    x, ydf = extract_x_y(df)
-    colors = _get_series_colors(len(ydf.columns), color_mode, palette_name, single_color)
-
-    # ---------- CORREÇÃO: se X for categórico, usar posições numéricas ----------
-    x_arr = np.asarray(x)
-    x_is_numeric = np.issubdtype(x_arr.dtype, np.number)
-    x_plot = np.asarray(x, dtype=float) if x_is_numeric else np.arange(len(x), dtype=float)
-
-    # ---- OVERLAPPED AREA (not stacked) ----
-    for i, col in enumerate(ydf.columns):
-        yvals = ydf[col].to_numpy(dtype=float)
-
-        ax.fill_between(
-            x_plot,
-            yvals,
-            alpha=0.6,
-            color=colors[i],
-            label=str(col)
-        )
-
-        ax.plot(x_plot, yvals, marker="o", linestyle="None", color=colors[i], markersize=4)
-
-        if label_mark:
-            _annotate_points(ax, x_plot, yvals, color="#222222")
-
-    # Se X era categórico, agora colocamos os rótulos corretos
-    if not x_is_numeric:
-        ax.set_xticks(x_plot)
-        ax.set_xticklabels([str(v) for v in x], rotation=0, ha="center")
-
-    # Optional trendline (por série)
-    if trend_mode != "None":
-        trend_gray = "#5F5F5F"
-        n_series = len(ydf.columns)
-
-        for i, col in enumerate(ydf.columns):
-            yvals = ydf[col].to_numpy(dtype=float)
-
-            # 1 série -> cinza | multi-série + palette -> cor da série
-            if n_series == 1:
-                tcolor = trend_gray
-            else:
-                tcolor = colors[i] if color_mode.startswith("Palette") else trend_gray
-
-            _trendline_xy(ax, x_plot, yvals, trend_mode, color=tcolor, label=f"Trend ({col})", linewidth=2)
-            
-            # Equações das trendlines (uma por série)
-            if show_legend and trend_mode != "None" and trend_mode != "Moving Average":
-                eq_items = []
-                trend_gray = "#5F5F5F"
-                n_series = len(ydf.columns)
-
-                for i, col in enumerate(ydf.columns):
-                    yvals = ydf[col].to_numpy(dtype=float)
-
-                    # mesma regra de cor da trendline
-                    if n_series == 1:
-                        tcolor = trend_gray
-                    else:
-                        tcolor = colors[i] if color_mode.startswith("Palette") else trend_gray
-
-                    eq, r2 = _trend_equation_and_r2(x_plot, yvals, trend_mode)
-                    if eq:
-                        if r2 is not None:
-                            eq = f"{eq} (R²={r2:.3f})"
-                        eq_items.append((f"{col}: {eq}", tcolor))
-
-                _draw_trend_equations(ax, eq_items, is_3d=False)           
-
-    ax.spines[["top", "right"]].set_visible(False)
-
-    if title:
-        ax.set_title(title, fontsize=14, fontweight="bold")
-    else:
-        ax.set_title("Area Chart (Overlapped)", fontsize=14)
-
-    if xlabel:
-        ax.set_xlabel(xlabel)
-    if ylabel:
-        ax.set_ylabel(ylabel)
-
-    if show_legend == True:
-        ax.legend()
-
-    fig.tight_layout()
-    return fig
-
-def plot_box(
-    df: pd.DataFrame,
-    dpi: int,
-    trend_mode: str = "None",
-    show_legend: bool = False,
-    label_mark: bool = False,
-    title: str = "",
-    xlabel: str = "",
-    ylabel: str = "",
-    color_mode: str = "Palette (multi-color)",
-    palette_name: str = "Dark2",
-    single_color: str = "#1f77b4"
-):
-    x, ydf = extract_x_y(df)
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    x_arr = np.asarray(x)
-    x_is_numeric = np.issubdtype(x_arr.dtype, np.number)
-
-    # ==========================================================
-    # CASE 1: X categórico + 1 coluna Y -> boxplot por categoria
-    # ==========================================================
-    if (len(ydf.columns) == 1) and (not x_is_numeric):
-        ycol = ydf.columns[0]
-        tmp = pd.DataFrame({
-            "X": pd.Series(x).astype(str),
-            "Y": _series_to_numeric(ydf[ycol])
-        }).dropna()
-
-        labels = []
-        data = []
-        for k, g in tmp.groupby("X", sort=False):
-            labels.append(str(k))
-            data.append(g["Y"].to_numpy(dtype=float))
-
-        bp = ax.boxplot(
-            data,
-            labels=labels,
-            patch_artist=True,
-            medianprops=dict(color="#222222", linewidth=1),
-            whiskerprops=dict(color="#222222", linewidth=1.5),
-            capprops=dict(color="#222222", linewidth=1.5),
-            boxprops=dict(edgecolor="#222222", linewidth=1.5),
-            flierprops=dict(
-                marker="o",
-                markerfacecolor="yellow",
-                markeredgecolor="darkred",
-                markeredgewidth=1.5,
-                markersize=6,
-                alpha=1
-            )
-        )
-
-        # Colors: one per category
-        if color_mode.startswith("Single"):
-            box_colors = [single_color] * len(data)
-        else:
-            box_colors = _get_series_colors(len(data), "Palette", palette_name, single_color)
-
-        for patch, c in zip(bp["boxes"], box_colors):
-            patch.set_facecolor(c)
-            patch.set_alpha(0.6)
-
-        # Label Mark: whiskers/Q1/Q2/Q3 + outliers
-        if label_mark:
-            x_offset = 0.35
-            for i, arr in enumerate(data, start=1):
-                if arr.size == 0:
-                    continue
-
-                Q1, Q2, Q3 = np.percentile(arr, [25, 50, 75])
-                IQR = Q3 - Q1
-                limit_below = arr[arr >= (Q1 - 1.5 * IQR)].min()
-                limit_above = arr[arr <= (Q3 + 1.5 * IQR)].max()
-
-                x_pos = i + x_offset
-                ax.text(x_pos, limit_below, _fmt_val(limit_below), ha="left", va="center", fontsize=10)
-                ax.text(x_pos, Q1, _fmt_val(Q1), ha="left", va="center", fontsize=10)
-                ax.text(x_pos, Q2, _fmt_val(Q2), ha="left", va="center", fontsize=10, color="darkred", fontweight="bold")
-                ax.text(x_pos, Q3, _fmt_val(Q3), ha="left", va="center", fontsize=10)
-                ax.text(x_pos, limit_above, _fmt_val(limit_above), ha="left", va="center", fontsize=10)
-
-            for i, fl in enumerate(bp.get("fliers", []), start=1):
-                ys = fl.get_ydata()
-                if ys is None or len(ys) == 0:
-                    continue
-                x_pos = i + x_offset
-                for y0 in ys:
-                    if np.isfinite(y0):
-                        ax.text(x_pos, y0, f"{_fmt_val(y0)}", ha="left", va="center",
-                                fontsize=10, color="darkred", fontweight="bold")
-
-        # Labels
-        if not xlabel:
-            xlabel = "Category"
-        if not ylabel:
-            ylabel = str(ycol)
-
-    # ==========================================================
-    # CASE 2: múltiplas colunas Y -> boxplot por coluna (padrão)
-    # ==========================================================
-    else:
-        data = [ydf[c].dropna().to_numpy(dtype=float) for c in ydf.columns]
-        labels = [str(c) for c in ydf.columns]
-
-        bp = ax.boxplot(
-            data,
-            labels=labels,
-            patch_artist=True,
-            medianprops=dict(color="#222222", linewidth=1),
-            whiskerprops=dict(color="#222222", linewidth=1.5),
-            capprops=dict(color="#222222", linewidth=1.5),
-            boxprops=dict(edgecolor="#222222", linewidth=1.5),
-            flierprops=dict(
-                marker="o",
-                markerfacecolor="yellow",
-                markeredgecolor="darkred",
-                markeredgewidth=1.5,
-                markersize=6,
-                alpha=1
-            )
-        )
-
-        if color_mode.startswith("Single"):
-            box_colors = [single_color] * len(labels)
-        else:
-            box_colors = _get_series_colors(len(labels), "Palette", palette_name, single_color)
-
-        for patch, c in zip(bp["boxes"], box_colors):
-            patch.set_facecolor(c)
-            patch.set_alpha(0.6)
-
-        if label_mark:
-            x_offset = 0.15
-            for i, arr in enumerate(data, start=1):
-                if arr.size == 0:
-                    continue
-
-                Q1, Q2, Q3 = np.percentile(arr, [25, 50, 75])
-                IQR = Q3 - Q1
-                limit_below = arr[arr >= (Q1 - 1.5 * IQR)].min()
-                limit_above = arr[arr <= (Q3 + 1.5 * IQR)].max()
-
-                x_pos = i + x_offset
-                ax.text(x_pos, limit_below, _fmt_val(limit_below), ha="left", va="center", fontsize=10, color="black")
-                ax.text(x_pos, Q1, _fmt_val(Q1), ha="left", va="center", fontsize=10, color="black")
-                ax.text(x_pos, Q2, _fmt_val(Q2), ha="left", va="center", fontsize=10, color="black", fontweight="bold")
-                ax.text(x_pos, Q3, _fmt_val(Q3), ha="left", va="center", fontsize=10, color="black")
-                ax.text(x_pos, limit_above, _fmt_val(limit_above), ha="left", va="center", fontsize=10, color="black")
-
-            for i, fl in enumerate(bp.get("fliers", []), start=1):
-                ys = fl.get_ydata()
-                if ys is None or len(ys) == 0:
-                    continue
-                x_pos = i + x_offset
-                for y0 in ys:
-                    if np.isfinite(y0):
-                        ax.text(x_pos, y0, f"{_fmt_val(y0)}", ha="left", va="center",
-                                fontsize=10, color="darkred", fontweight="bold")
-
-    # ---- title / labels ----
-    if title:
-        ax.set_title(title, fontsize=14, fontweight="bold")
-    else:
-        ax.set_title("Box Plot", fontsize=14)
-
-    if xlabel:
-        ax.set_xlabel(xlabel, fontsize=14)
-    if ylabel:
-        ax.set_ylabel(ylabel, fontsize=14)
-
-    ax.spines[["top", "right"]].set_visible(False)
-    plt.tight_layout()
-    return fig
-
-def plot_heatmap(df: pd.DataFrame, dpi: int, trend_mode: str = "None", show_legend: bool = False, label_mark: bool = False, title: str = "", xlabel: str = "", ylabel: str = "",
-                 color_mode: str = "Palette (multi-color)",
-                 palette_name: str = "viridis",
-                 single_color: str = "#1f77b4"):
-
-    from matplotlib.colors import LinearSegmentedColormap
-
-    _, ydf = extract_x_y(df)
-    fig, ax = plt.subplots(figsize=(12, 6))
-    data = ydf.to_numpy(dtype=float)
-
-    if color_mode.startswith("Single"):
-        cmap = LinearSegmentedColormap.from_list("single", ["#ffffff", single_color])
-    else:
-        cmap = palette_name
-
-    im = ax.imshow(data, aspect="auto", cmap=cmap)
-
-    ax.set_title(title or "Heatmap")
-    if xlabel:
-        ax.set_xlabel(xlabel, fontsize=14)
-    if ylabel:
-        ax.set_ylabel(ylabel, fontsize=14)
-
-    ax.set_xticks(np.arange(len(ydf.columns)))
-    ax.set_xticklabels([str(c) for c in ydf.columns], rotation=45, ha="right")
-    fig.colorbar(im, ax=ax)
-
-    plt.tight_layout()
-    return fig
-
-def plot_violin(
-    df: pd.DataFrame,
-    dpi: int,
-    trend_mode: str = "None",
-    show_legend: bool = False,
-    label_mark: bool = False,
-    title: str = "",
-    xlabel: str = "",
-    ylabel: str = "",
-    color_mode: str = "Palette (multi-color)",
-    palette_name: str = "Dark2",
-    single_color: str = "#1f77b4"
-):
-    x, ydf = extract_x_y(df)
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    # ===== CASE 1: X categórico + 1 coluna Y =====
-    if len(ydf.columns) == 1 and not np.issubdtype(np.asarray(x).dtype, np.number):
-        ycol = ydf.columns[0]
-        tmp = pd.DataFrame({
-            "X": x,
-            "Y": _series_to_numeric(ydf[ycol])
-        }).dropna()
-
-        groups = []
-        labels = []
-
-        for k, g in tmp.groupby("X", sort=False):
-            labels.append(str(k))
-            groups.append(g["Y"].to_numpy(dtype=float))
-
-        parts = ax.violinplot(
-            groups,
-            showmeans=False,
-            showmedians=True,
-            showextrema=True
-        )
-
-        # ---- colors ----
-        if color_mode.startswith("Single"):
-            colors = [single_color] * len(groups)
-        else:
-            colors = _get_series_colors(len(groups), "Palette", palette_name, single_color)
-
-        for pc, c in zip(parts["bodies"], colors):
-            pc.set_facecolor(c)
-            pc.set_alpha(0.6)
-
-        ax.set_xticks(np.arange(1, len(labels) + 1))
-        ax.set_xticklabels(labels)
-
-        # ---- LABEL MARK (quartis + whiskers + outliers) ----
-        if label_mark:
-            x_offset = 0.35  # deslocamento horizontal (igual ao boxplot)
-
-            for i, arr in enumerate(groups, start=1):
-                if arr.size == 0:
-                    continue
-
-                Q1, Q2, Q3 = np.percentile(arr, [25, 50, 75])
-                IQR = Q3 - Q1
-
-                limit_below = arr[arr >= (Q1 - 1.5 * IQR)].min()
-                limit_above = arr[arr <= (Q3 + 1.5 * IQR)].max()
-
-                x_pos = i + x_offset
-
-                ax.text(x_pos, limit_below, _fmt_val(limit_below),
-                        ha="left", va="center", fontsize=10)
-                # ax.text(x_pos, Q1, _fmt_val(Q1),
-                #         ha="left", va="center", fontsize=10)
-                ax.text(x_pos, Q2, _fmt_val(Q2),
-                        ha="left", va="center",
-                        fontsize=10, fontweight="bold", color="darkred")
-                # ax.text(x_pos, Q3, _fmt_val(Q3),
-                #         ha="left", va="center", fontsize=10)
-                ax.text(x_pos, limit_above, _fmt_val(limit_above),
-                        ha="left", va="center", fontsize=10)
-
-    # ===== CASE 2: múltiplas colunas Y =====
-    else:
-        data = [ydf[c].dropna().to_numpy(dtype=float) for c in ydf.columns]
-        labels = [str(c) for c in ydf.columns]
-
-        parts = ax.violinplot(
-            data,
-            showmeans=False,
-            showmedians=True,
-            showextrema=True
-        )
-
-        if color_mode.startswith("Single"):
-            colors = [single_color] * len(data)
-        else:
-            colors = _get_series_colors(len(data), "Palette", palette_name, single_color)
-
-        for pc, c in zip(parts["bodies"], colors):
-            pc.set_facecolor(c)
-            pc.set_alpha(0.6)
-
-        ax.set_xticks(np.arange(1, len(labels) + 1))
-        ax.set_xticklabels(labels)
-
-        # ---- LABEL MARK ----
-        if label_mark:
-            x_offset = 0.35
-
-            for i, arr in enumerate(data, start=1):
-                if arr.size == 0:
-                    continue
-
-                Q1, Q2, Q3 = np.percentile(arr, [25, 50, 75])
-                IQR = Q3 - Q1
-
-                limit_below = arr[arr >= (Q1 - 1.5 * IQR)].min()
-                limit_above = arr[arr <= (Q3 + 1.5 * IQR)].max()
-
-                x_pos = i + x_offset
-
-                ax.text(x_pos, limit_below, _fmt_val(limit_below), ha="left", va="center", fontsize=10)
-                # ax.text(x_pos, Q1, _fmt_val(Q1), ha="left", va="center", fontsize=10)
-                ax.text(x_pos, Q2, _fmt_val(Q2),
-                        ha="left", va="center",
-                        fontsize=10, fontweight="bold", color="darkred")
-                # ax.text(x_pos, Q3, _fmt_val(Q3), ha="left", va="center", fontsize=10)
-                ax.text(x_pos, limit_above, _fmt_val(limit_above), ha="left", va="center", fontsize=10)
-
-    # ---- labels / title ----
-    if xlabel:
-        ax.set_xlabel(xlabel)
-    if ylabel:
-        ax.set_ylabel(ylabel)
-
-    ax.set_title(title or "Violin Plot", fontsize=14, fontweight="bold")
-    ax.spines[["top", "right"]].set_visible(False)
-
-    plt.tight_layout()
-    return fig
-
-def plot_histogram(df: pd.DataFrame, dpi: int, trend_mode: str = "None", show_legend: bool = False, label_mark: bool = False, title: str = "",
-                   xlabel: str = "", ylabel: str = "",
-                   color_mode: str = "Palette (multi-color)",
-                   palette_name: str = "Dark2",
-                   single_color: str = "#1f77b4"):
-
-    _, ydf = extract_x_y(df)
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    n = len(ydf.columns)
-    colors = _get_series_colors(n, color_mode, palette_name, single_color)
-
-    # overlay hist para múltiplas séries
-    for i, col in enumerate(ydf.columns):
-        vals = ydf[col].dropna().to_numpy(dtype=float)
-        ax.hist(vals, bins=20, alpha=0.6 if n > 1 else 0.8, label=str(col), color=colors[i])
-
-    if xlabel:
-        ax.set_xlabel(xlabel)
-    if ylabel:
-        ax.set_ylabel(ylabel)
-
-    if title:
-        ax.set_title(title, fontsize=14, fontweight="bold")
-    else:
-        ax.set_title("Histogram", fontsize=14)
-
-    ax.spines[["top", "right"]].set_visible(False)    
-   
-    if n > 1:
-        if show_legend == True:
-            ax.legend()
-
-    plt.tight_layout()
-    return fig
-
-def _kde_1d(values: np.ndarray, grid: np.ndarray):
-    """KDE simples (gaussiana) sem SciPy."""
-    v = values[np.isfinite(values)]
-    if v.size < 2:
-        return np.zeros_like(grid)
-
-    # Silverman's rule of thumb
-    std = np.std(v, ddof=1)
-    if std <= 0:
-        return np.zeros_like(grid)
-
-    n = v.size
-    bw = 1.06 * std * (n ** (-1 / 5))
-    if bw <= 0:
-        return np.zeros_like(grid)
-
-    # KDE
-    diff = (grid[:, None] - v[None, :]) / bw
-    dens = np.exp(-0.5 * diff * diff).sum(axis=1) / (n * bw * np.sqrt(2 * np.pi))
-    return dens
-
-def plot_density(df: pd.DataFrame, dpi: int, trend_mode: str = "None", show_legend: bool = False, label_mark: bool = False, title: str = "",
-                 xlabel: str = "", ylabel: str = "",
-                 color_mode: str = "Palette (multi-color)",
-                 palette_name: str = "Dark2",
-                 single_color: str = "#1f77b4"):
-
-    _, ydf = extract_x_y(df)
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    n = len(ydf.columns)
-    colors = _get_series_colors(n, color_mode, palette_name, single_color)
-
-    # define grid comum
-    all_vals = np.concatenate([ydf[c].dropna().to_numpy(dtype=float) for c in ydf.columns if ydf[c].notna().any()])
-    all_vals = all_vals[np.isfinite(all_vals)]
-    if all_vals.size == 0:
-        raise ValueError("No valid numeric values for density plot.")
-
-    xmin, xmax = np.min(all_vals), np.max(all_vals)
-    if xmin == xmax:
-        xmin -= 1.0
-        xmax += 1.0
-
-    grid = np.linspace(xmin, xmax, 400)
-
-    for i, col in enumerate(ydf.columns):
-        vals = ydf[col].dropna().to_numpy(dtype=float)
-        dens = _kde_1d(vals, grid)
-        ax.plot(grid, dens, label=str(col), color=colors[i], linewidth=2)
-
-    if xlabel:
-        ax.set_xlabel(xlabel)
-    if ylabel:
-        ax.set_ylabel(ylabel)
-
-    if title:
-        ax.set_title(title, fontsize=14, fontweight="bold")
-    else:
-        ax.set_title("Density (KDE)", fontsize=14)
-
-    ax.spines[["top", "right"]].set_visible(False)
-    if n > 1:
-        if show_legend == True:
-            ax.legend()
-
-    plt.tight_layout()
-    return fig
-
-PLOTTERS = {
-    "Bar": plot_bar,
-    "Line": plot_line,
-    "Scatter": plot_scatter,
-    "Area (Stacked)": plot_area_stacked,
-    "Area (Overlapped)": plot_area_overlapped,
-    "Box Plot": plot_box,
-    "Histogram": plot_histogram,
-    "Density(KDE)": plot_density,
-    "Violin": plot_violin,
-    "Heatmap": plot_heatmap,
-}
-
-# ======= 2D CHARTS =========
-def plot_scatter_2D(df: pd.DataFrame, x_col: str, y_col: str, group_col: str,
-                                       title: str = "", xlabel: str = "", ylabel: str = "",
-                                       palette_name: str = "tab10", single_color: str = "#1f77b4",
-                                       color_mode: str = "Palette (multi-color)",
-                                       label_mark: bool = False, trend_mode: str = "None", show_legend: bool = False):
-    fig, ax = plt.subplots(figsize=(12, 6))
-
-    x = _series_to_numeric(df[x_col])
-    y = _series_to_numeric(df[y_col])
-    g = df[group_col].astype(str)
-
-    tmp = pd.DataFrame({"x": x, "y": y, "g": g}).dropna()
-
-    cats = list(tmp["g"].unique())
-    if color_mode.startswith("Single"):
-        colors = {c: single_color for c in cats}
-    else:
-        palette = _get_series_colors(len(cats), "Palette", palette_name, single_color)
-        colors = {c: palette[i] for i, c in enumerate(cats)}
-
-    for c in cats:
-        d = tmp[tmp["g"] == c]
-        ax.scatter(d["x"], d["y"], label=str(c), color=colors[c])
-        if label_mark:
-            _annotate_xy(
-                ax,
-                d["x"].to_numpy(dtype=float),
-                d["y"].to_numpy(dtype=float),
-                color=colors[c],
-                dx=6, dy=6
-            )
-
-    ax.set_title(title, fontsize=14, fontweight="bold") if title else ax.set_title("Scatter Plot", fontsize=14)
-    ax.set_xlabel(xlabel or x_col)
-    ax.set_ylabel(ylabel or y_col)
-    
-    # Trendline por grupo (igual ao padrão dos outros gráficos)
-    if trend_mode is not None and trend_mode != "None":
-        trend_gray = "#5F5F5F"
-        n_groups = len(cats)
-
-        for c in cats:
-            d = tmp[tmp["g"] == c]
-            xs = d["x"].to_numpy(dtype=float)
-            ys = d["y"].to_numpy(dtype=float)
-
-            # regra de cor:
-            # 1 grupo -> cinza | multi-grupos + palette -> cor do grupo
-            if n_groups == 1:
-                tcolor = trend_gray
-            else:
-                tcolor = colors[c] if color_mode.startswith("Palette") else trend_gray
-
-            _trendline_xy(
-                ax,
-                xs,
-                ys,
-                trend_mode,
-                color=tcolor,
-                label=f"Trend ({c})",
-                linewidth=2
-            )
-    # Equações das trendlines (uma por grupo)
-    if show_legend and trend_mode != "None" and trend_mode != "Moving Average":
-
-        eq_items = []
-        trend_gray = "#5F5F5F"
-        n_groups = len(cats)
-
-        for c in cats:
-            d = tmp[tmp["g"] == c]
-            xs = d["x"].to_numpy(dtype=float)
-            ys = d["y"].to_numpy(dtype=float)
-
-            # Regra de cor igual à trendline
-            if n_groups == 1:
-                tcolor = trend_gray
-            else:
-                # aqui usamos o mesmo dicionário de cores do plot (normalmente 'colors')
-                if color_mode.startswith("Palette") and c in colors:
-                    tcolor = colors[c]
-                else:
-                    tcolor = trend_gray
-
-            eq, r2 = _trend_equation_and_r2(xs, ys, trend_mode)
-
-            if eq:
-                if r2 is not None:
-                    eq = f"{eq} (R²={r2:.3f})"
-                eq_items.append((f"{c}: {eq}", tcolor))
-
-        _draw_trend_equations(ax, eq_items, is_3d=False) 
-                   
-    if show_legend == True:
-        # remove duplicatas de label na legenda
-        handles, labels = ax.get_legend_handles_labels()
-        uniq = dict(zip(labels, handles))
-        ax.legend(uniq.values(), uniq.keys())
-        
-    ax.spines[["top", "right"]].set_visible(False)
-    plt.tight_layout()
-    return fig
-
-# ======= 3D CHARTS =========
-def plot_scatter_3D(
-    df: pd.DataFrame,
-    x_col: str,
-    y_col: str,
-    z_col: str,
-    group_col: str | None = None,
-    title: str = "",
-    xlabel: str = "",
-    ylabel: str = "",
-    zlabel: str = "",
-    palette_name: str = "tab10",
-    single_color: str = "#1f77b4",
-    color_mode: str = "Palette (multi-color)",
-    label_mark: bool = False,
-    trend_mode: str = "None",
-    show_legend: bool = False
-):
-    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
-
-    x = _series_to_numeric(df[x_col])
-    y = _series_to_numeric(df[y_col])
-    z = _series_to_numeric(df[z_col])
-
-    if group_col is not None:
-        g = df[group_col].astype(str)
-        tmp = pd.DataFrame({"x": x, "y": y, "z": z, "g": g}).dropna()
-    else:
-        tmp = pd.DataFrame({"x": x, "y": y, "z": z}).dropna()
-
-    fig = plt.figure(figsize=(10, 7))
-    ax = fig.add_subplot(111, projection="3d")
-
-    ax.set_title(title or f"3D Scatter: {x_col} vs {y_col} vs {z_col}", fontsize=14, fontweight="bold")
-    ax.set_xlabel(xlabel or x_col)
-    ax.set_ylabel(ylabel or y_col)
-    ax.set_zlabel(zlabel or z_col)
-    ax.grid(True, linestyle="--", alpha=0.2, linewidth=1)
-
-    # ==========================================================
-    # COM GRUPOS
-    # ==========================================================
-    if group_col is not None and "g" in tmp.columns:
-
-        cats = list(tmp["g"].unique())
-
-        if color_mode.startswith("Single"):
-            color_map = {c: single_color for c in cats}
-        else:
-            pal = _get_series_colors(len(cats), "Palette", palette_name, single_color)
-            color_map = {c: pal[i] for i, c in enumerate(cats)}
-
-        for c in cats:
-            d = tmp[tmp["g"] == c]
-
-            ax.scatter(
-                d["x"].to_numpy(dtype=float),
-                d["y"].to_numpy(dtype=float),
-                d["z"].to_numpy(dtype=float),
-                s=30,
-                alpha=0.75,
-                color=color_map[c],
-                depthshade=True,
-                label=f"{c} (n={len(d)})"
-            )
-
-            if label_mark:
-                xs = d["x"].to_numpy(dtype=float)
-                ys = d["y"].to_numpy(dtype=float)
-                zs = d["z"].to_numpy(dtype=float)
-
-                # deslocamento proporcional ao "tamanho" do eixo para não colar no ponto
-                xr = np.nanmax(xs) - np.nanmin(xs) if xs.size else 0.0
-                yr = np.nanmax(ys) - np.nanmin(ys) if ys.size else 0.0
-                zr = np.nanmax(zs) - np.nanmin(zs) if zs.size else 0.0
-                dx = 0.01 * xr if xr > 0 else 0.05
-                dy = 0.01 * yr if yr > 0 else 0.05
-                dz = 0.01 * zr if zr > 0 else 0.05
-
-                for xi, yi, zi in zip(xs, ys, zs):
-                    if not (np.isfinite(xi) and np.isfinite(yi) and np.isfinite(zi)):
-                        continue
-                    ax.text(
-                        xi + dx, yi + dy, zi + dz,
-                        f"({_fmt_val(xi)}, {_fmt_val(yi)}, {_fmt_val(zi)})",
-                        fontsize=8,
-                        color="#222222"
-                    )
-
-    # ==========================================================
-    # SEM GRUPOS
-    # ==========================================================
-    else:
-        ax.scatter(
-            tmp["x"].to_numpy(dtype=float),
-            tmp["y"].to_numpy(dtype=float),
-            tmp["z"].to_numpy(dtype=float),
-            s=30,
-            alpha=0.75,
-            color=single_color,
-            depthshade=True,
-            label="Data"
-        )
-
-        if label_mark:
-            xs = tmp["x"].to_numpy(dtype=float)
-            ys = tmp["y"].to_numpy(dtype=float)
-            zs = tmp["z"].to_numpy(dtype=float)
-
-            xr = np.nanmax(xs) - np.nanmin(xs) if xs.size else 0.0
-            yr = np.nanmax(ys) - np.nanmin(ys) if ys.size else 0.0
-            zr = np.nanmax(zs) - np.nanmin(zs) if zs.size else 0.0
-            dx = 0.01 * xr if xr > 0 else 0.05
-            dy = 0.01 * yr if yr > 0 else 0.05
-            dz = 0.01 * zr if zr > 0 else 0.05
-
-            for xi, yi, zi in zip(xs, ys, zs):
-                if not (np.isfinite(xi) and np.isfinite(yi) and np.isfinite(zi)):
-                    continue
-                ax.text(
-                    xi + dx, yi + dy, zi + dz,
-                    f"({_fmt_val(xi)}, {_fmt_val(yi)}, {_fmt_val(zi)})",
-                    fontsize=8,
-                    color="#222222"
-                )
-
-    # ==========================================================
-    # LEGENDA (CORRIGIDA)
-    # ==========================================================
-    if show_legend:
-        handles, labels = ax.get_legend_handles_labels()
-
-        if len(handles) > 0:
-            # remove duplicatas
-            uniq = dict(zip(labels, handles))
-            ax.legend(
-                uniq.values(),
-                uniq.keys(),
-                loc="upper left",
-                bbox_to_anchor=(1.02, 1),   # posiciona fora do eixo 3D
-                borderaxespad=0
-            )
-
-    if show_legend == True:
-        ax.legend()
-
-    plt.tight_layout()
-    return fig
-
 # ==========================================================================================================================================
 # ====================================================== MAIN CLASS ========================================================================
 # ==========================================================================================================================================
+class CollapsibleGroupBox(QGroupBox):
+    """QGroupBox que colapsa/expande ao clicar no título (mesmo comportamento dos grupos do CODRUG). Ao colapsar,
+    esconde só os widgets FILHOS DIRETOS do grupo (os aninhados somem junto, com o próprio estado de visibilidade
+    preservado) e fixa a altura na do título; ao expandir, reexibe apenas os que estavam visíveis antes e restaura a
+    altura mínima/máxima original. Uma seta (▾ / ▸) no título indica o estado; title() devolve o texto sem a seta."""
+
+    _ARROW_OPEN = "\u25BE "
+    _ARROW_CLOSED = "\u25B8 "
+    userToggled = Signal(bool)      # só quando o USUÁRIO clica no título; o argumento é o novo estado "collapsed"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._collapsed = False
+        self._base_title = QGroupBox.title(self)
+        self._restore_visible = []
+        self._restore_min_h = 0
+        self._restore_max_h = 16777215
+        self._refresh_title()
+
+    def setTitle(self, title):
+        self._base_title = str(title or "")
+        self._refresh_title()
+
+    def title(self):
+        return self._base_title
+
+    def _refresh_title(self):
+        if not self._base_title:
+            QGroupBox.setTitle(self, "")
+            return
+        QGroupBox.setTitle(self, (self._ARROW_CLOSED if self._collapsed else self._ARROW_OPEN) + self._base_title)
+
+    def is_collapsed(self):
+        return self._collapsed
+
+    def _direct_child_widgets(self):
+        return [c for c in self.children() if isinstance(c, QWidget) and not c.isWindow()]
+
+    def _collapsed_height(self):
+        return max(28, self.fontMetrics().height() + 14)
+
+    def set_collapsed(self, collapsed):
+        collapsed = bool(collapsed) and bool(self._base_title)
+        if collapsed == self._collapsed:
+            return
+        if collapsed:
+            children = self._direct_child_widgets()
+            self._restore_visible = [
+                w for w in children
+                if not (w.isHidden() and w.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide))
+            ]
+            self._restore_min_h = self.minimumHeight()
+            self._restore_max_h = self.maximumHeight()
+            for w in children:
+                w.setVisible(False)
+            self._collapsed = True
+            self.setFixedHeight(self._collapsed_height())
+        else:
+            self._collapsed = False
+            self.setMinimumHeight(self._restore_min_h)
+            self.setMaximumHeight(self._restore_max_h)
+            for w in self._restore_visible:
+                w.setVisible(True)
+            self._restore_visible = []
+        self._refresh_title()
+        self.updateGeometry()
+
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton and self._base_title
+                and event.position().y() <= self._collapsed_height()):
+            self.set_collapsed(not self._collapsed)
+            event.accept()
+            self.userToggled.emit(self._collapsed)
+            return
+        super().mousePressEvent(event)
+
+
 class GraphGeneratorUI(QWidget):
+    DF_BOX_WIDTH = 600              # largura da caixa com o nome do arquivo selecionado (igual à do CODRUG)
+    DF_DIMS_COLOR = "#4AA3DF"       # azul do texto com as dimensões da tabela
+    NOTE_COLOR = "#E67E22"          # laranja: seleção inválida / papel ignorado
+
     def __init__(self):
         super().__init__()
-        self.resize(900, 560)
+        self.resize(1100, 940)
 
         self._idioma = preferencias.idioma_atual
         self._tema_escuro = preferencias.tema_escuro_ativo
 
         self.file_path = ""
         self.single_color = None  # hex string: "#RRGGBB"
+
+        # tabela lida do arquivo (já limpa) e tabela em uso (a mesma ou a sua transposta)
+        self._df_raw = None
+        self._last_df = None
+        self._dropped = ([], 0)     # (colunas, nº de linhas) removidas por estarem totalmente vazias
+        self._all_cols, self._numeric_cols, self._numeric_set = [], [], set()
+        self._sel_order = {}        # QListWidget -> colunas na ordem em que foram selecionadas
+        self._restoring = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -2349,177 +810,207 @@ class GraphGeneratorUI(QWidget):
         sep.setFrameShape(QFrame.Shape.HLine)
         root.addWidget(sep)
 
-        box = QGroupBox()
-        box_layout = QVBoxLayout()
-        box_layout.setContentsMargins(14, 14, 14, 14)
-        box_layout.addWidget(box)
-        root.addLayout(box_layout)
-        grid = QGridLayout(box)
+        body = QVBoxLayout()
+        body.setContentsMargins(14, 12, 14, 8)
+        body.setSpacing(10)
+        root.addLayout(body)
 
         # =============================================== USER INTERFACE ==================================================================
 
-        # 0) Title
-        self._lbl_titulo = QLabel()
-        grid.addWidget(self._lbl_titulo, 0, 0, 1, 1)
-        self.le_title = QLineEdit()
-        grid.addWidget(self.le_title, 0, 1, 1, 3)
-
-        # 1) Input file
-        self._lbl_arquivo = QLabel()
-        grid.addWidget(self._lbl_arquivo, 1, 0, 1, 1)
+        # 1) Arquivo: botão, caixa com o nome, dimensões da tabela (azul) e Transpose - acima dos grupos
+        file_row = QHBoxLayout()
+        file_row.setContentsMargins(0, 0, 0, 0)
+        file_row.addStretch(1)
+        self.btn_attach = QPushButton()
+        self.btn_attach.setFixedWidth(200)
+        self.btn_attach.clicked.connect(self.attach_file)
+        file_row.addWidget(self.btn_attach)
         self.le_file = QLineEdit()
         self.le_file.setReadOnly(True)
-        grid.addWidget(self.le_file, 1, 1, 1, 2)
+        self.le_file.setFixedWidth(self.DF_BOX_WIDTH)      # mesma largura da caixa do nome do dataframe no CODRUG
+        file_row.addWidget(self.le_file)
+        self.lbl_dims = QLabel()
+        self.lbl_dims.setStyleSheet(f"color: {self.DF_DIMS_COLOR}; font-size: 10px; font-weight: bold;")
+        self.lbl_dims.setMinimumWidth(80)
+        file_row.addWidget(self.lbl_dims)
+        self.ck_transpose = QCheckBox()
+        self.ck_transpose.toggled.connect(self._on_transpose_toggled)
+        file_row.addWidget(self.ck_transpose)
+        file_row.addStretch(1)
+        body.addLayout(file_row)
+        self._dims = None           # (linhas, colunas) da tabela em uso
 
-        self.btn_attach = QPushButton()
-        self.btn_attach.clicked.connect(self.attach_file)
-        grid.addWidget(self.btn_attach, 1, 3, 1, 1)
+        # 2) Grupo "Labels Options" (colapsável): título e rótulos dos eixos
+        self.grp_labels = CollapsibleGroupBox()
+        lbl_grid = QGridLayout(self.grp_labels)
+        self._lbl_titulo = QLabel(); lbl_grid.addWidget(self._lbl_titulo, 0, 0)
+        self.le_title = QLineEdit(); lbl_grid.addWidget(self.le_title, 0, 1)
+        self._lbl_rotulo_x = QLabel(); lbl_grid.addWidget(self._lbl_rotulo_x, 1, 0)
+        self.le_xlabel = QLineEdit(); lbl_grid.addWidget(self.le_xlabel, 1, 1)
+        self._lbl_rotulo_y = QLabel(); lbl_grid.addWidget(self._lbl_rotulo_y, 2, 0)
+        self.le_ylabel = QLineEdit(); lbl_grid.addWidget(self.le_ylabel, 2, 1)
+        self._lbl_rotulo_z = QLabel(); lbl_grid.addWidget(self._lbl_rotulo_z, 3, 0)
+        self.le_zlabel = QLineEdit(); lbl_grid.addWidget(self.le_zlabel, 3, 1)
+        lbl_grid.setColumnStretch(0, 0); lbl_grid.setColumnStretch(1, 1)
+        lbl_grid.setColumnMinimumWidth(0, 130)
+        body.addWidget(self.grp_labels)
 
-        # Dimensions
-        self._lbl_dimensoes = QLabel()
-        grid.addWidget(self._lbl_dimensoes, 2, 0, 1, 1)
+        # 3) Grupo "Chart Options" (colapsável): 3D, colunas, interpretação, tipo e opções, tendência, legenda, cores
+        self.grp_chart = CollapsibleGroupBox()
+        chart_layout = QVBoxLayout(self.grp_chart)
+        w_grid = QWidget()
+        grid = QGridLayout(w_grid)
+        grid.setContentsMargins(0, 0, 0, 0)
+        chart_layout.addWidget(w_grid, 1)
+        body.addWidget(self.grp_chart, 1)
 
-        self.ck_1d = QCheckBox("1D")
-        self.ck_2d = QCheckBox("2D")
-        self.ck_3d = QCheckBox("3D")
+        # 2) Dimensão: só o 3D é uma escolha (os papéis das colunas decidem o resto). O checkbox é o próprio
+        #    título da lista Z ("[ ] Z values"): marcado, o Z entra em uso.
+        self.ck_3d = QCheckBox()
 
-        grid.addWidget(self.ck_1d, 2, 1, 1, 1)
-        grid.addWidget(self.ck_2d, 2, 2, 1, 1)
-        grid.addWidget(self.ck_3d, 2, 3, 1, 1)
-
-        # Default (keep current behavior): 1D
-        self.ck_1d.setChecked(True)
-
-        # Column selectors:
+        # 3) Seletores de colunas
         self._lbl_selecionar_colunas = QLabel()
-        grid.addWidget(self._lbl_selecionar_colunas, 4, 0, 1, 1)
+        grid.addWidget(self._lbl_selecionar_colunas, 1, 0, 1, 1)
         self._lbl_x = QLabel()
-        grid.addWidget(self._lbl_x, 3, 1, 1, 1, alignment=Qt.AlignmentFlag.AlignLeft)
+        grid.addWidget(self._lbl_x, 0, 1, 1, 1, alignment=Qt.AlignmentFlag.AlignLeft)
         self.lw_x = QListWidget()
-        self.lw_x.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        grid.addWidget(self.lw_x, 4, 1, 1, 1)
-
+        grid.addWidget(self.lw_x, 1, 1, 1, 1)
         self._lbl_y = QLabel()
-        grid.addWidget(self._lbl_y, 3, 2, 1, 1, alignment=Qt.AlignmentFlag.AlignLeft)
+        grid.addWidget(self._lbl_y, 0, 2, 1, 1, alignment=Qt.AlignmentFlag.AlignLeft)
         self.lw_y = QListWidget()
-        self.lw_y.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        grid.addWidget(self.lw_y, 4, 2, 1, 1)
-
-        self._lbl_z = QLabel()
-        grid.addWidget(self._lbl_z, 3, 3, 1, 1, alignment=Qt.AlignmentFlag.AlignLeft)
+        grid.addWidget(self.lw_y, 1, 2, 1, 1)
+        grid.addWidget(self.ck_3d, 0, 3, 1, 1, alignment=Qt.AlignmentFlag.AlignLeft)
         self.lw_z = QListWidget()
-        self.lw_z.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        grid.addWidget(self.lw_z, 4, 3, 1, 1)
+        grid.addWidget(self.lw_z, 1, 3, 1, 1)
+        for lw in (self.lw_x, self.lw_y, self.lw_z):
+            lw.setMinimumHeight(150)
+            lw.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            lw.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+            self._sel_order[lw] = []
+            lw.itemSelectionChanged.connect(self._on_selection_changed)
         grid.setColumnStretch(0, 1); grid.setColumnStretch(1, 2); grid.setColumnStretch(2, 2); grid.setColumnStretch(3, 2)
-        
-        self.lw_x.itemSelectionChanged.connect(lambda: self._update_chart_type_options(self._last_df) if hasattr(self, "_last_df") else None)
-        self.lw_y.itemSelectionChanged.connect(lambda: self._update_chart_type_options(self._last_df) if hasattr(self, "_last_df") else None)
-        
-        # cache of columns after loading a file
-        self._last_df = None
-        self._all_cols = []
-        self._numeric_cols = []
-        self._categorical_cols = []
-
-        # Z disabled in 1D
         self.lw_z.setEnabled(False)
-
-        # Behavior: dimensions are mutually exclusive
-        self.ck_1d.stateChanged.connect(self._on_dim_changed)
-        self.ck_2d.stateChanged.connect(self._on_dim_changed)
         self.ck_3d.stateChanged.connect(self._on_dim_changed)
 
-        # 3) Chart type
-        self._lbl_tipo_grafico = QLabel()
-        grid.addWidget(self._lbl_tipo_grafico, 5, 0, 1, 1)
-        self.cb_plot = QComboBox()
-        self.cb_plot.addItems(list(PLOTTERS.keys()))
-        grid.addWidget(self.cb_plot, 5, 1, 1, 1)
+        # 4) Interpretação ao vivo da seleção (papel de cada coluna)
+        self._lbl_interp_titulo = QLabel()
+        grid.addWidget(self._lbl_interp_titulo, 2, 0, 1, 1, alignment=Qt.AlignmentFlag.AlignTop)
+        self.lbl_interp = QLabel()
+        self.lbl_interp.setWordWrap(True)
+        self.lbl_interp.setMinimumHeight(34)
+        grid.addWidget(self.lbl_interp, 2, 1, 1, 3)
 
-        # 3) Resolution
+        # 5) Tipo de gráfico + resolução: uma linha própria, centralizada, acima do grid das colunas (não depende
+        #    das larguras das colunas dele); as opções do tipo vêm numa linha do grid, abaixo da interpretação
+        self._lbl_tipo_grafico = QLabel()
+        self.cb_plot = QComboBox()
+        self.cb_plot.addItems(gc.CHART_TYPES_1D)
         self._lbl_resolucao = QLabel()
-        grid.addWidget(self._lbl_resolucao, 5, 2, 1, 1, alignment=Qt.AlignmentFlag.AlignRight)
         self.le_dpi = QLineEdit("300")
         self.le_dpi.setValidator(QIntValidator(50, 2400, self))
         self.le_dpi.setMaximumWidth(120)
-        grid.addWidget(self.le_dpi, 5, 3, 1, 1)
+        w_top = QWidget()
+        row_top = QHBoxLayout(w_top)
+        row_top.setContentsMargins(0, 0, 0, 0); row_top.setSpacing(8)
+        row_top.addStretch(1)
+        row_top.addWidget(self._lbl_tipo_grafico, alignment=Qt.AlignmentFlag.AlignVCenter)
+        row_top.addWidget(self.cb_plot, alignment=Qt.AlignmentFlag.AlignVCenter)
+        row_top.addSpacing(30)
+        row_top.addWidget(self._lbl_resolucao, alignment=Qt.AlignmentFlag.AlignVCenter)
+        row_top.addWidget(self.le_dpi, alignment=Qt.AlignmentFlag.AlignVCenter)
+        row_top.addStretch(1)
+        chart_layout.insertWidget(0, w_top)        # acima do grid
 
-        # 3) Trendline, mark_labels and legend
-        self._lbl_tendencia = QLabel()
-        grid.addWidget(self._lbl_tendencia, 6, 0, 1, 1)
+        self._opt_widgets = {}
+        for spec in gc.all_option_specs():
+            key, kind, default = spec[0], spec[1], spec[2]
+            if kind == "int":
+                ed = QSpinBox(); ed.setRange(int(spec[3]), int(spec[4])); ed.setSingleStep(int(spec[5])); ed.setValue(int(default))
+                ed.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus); ed.setFixedWidth(100)
+            elif kind == "float":
+                ed = QDoubleSpinBox(); ed.setRange(float(spec[3]), float(spec[4])); ed.setSingleStep(float(spec[5]))
+                ed.setDecimals(2 if float(spec[5]) < 0.1 else 1); ed.setValue(float(default))
+                ed.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus); ed.setFixedWidth(100)
+            elif kind == "choice":
+                ed = QComboBox(); ed.addItems(list(spec[3])); ed.setCurrentText(str(default)); ed.setFixedWidth(160)
+            else:
+                ed = QCheckBox(); ed.setChecked(bool(default))
+            lbl = None if kind == "bool" else QLabel()
+            self._opt_widgets[key] = (lbl, ed)
+            if key == "bar_stat":           # qualquer troca que não seja a automática (blockSignals) é escolha do usuário
+                ed.currentTextChanged.connect(lambda *_: setattr(self, "_stat_manual", True))
+            if isinstance(ed, QComboBox):
+                ed.currentTextChanged.connect(self._update_interpretation)
+        self.w_options = QWidget()
+        self.row_options = QHBoxLayout(self.w_options)
+        self.row_options.setContentsMargins(0, 0, 0, 0)
+        self.row_options.setSpacing(8)
+        self.w_options.setMinimumHeight(34)
+        grid.addWidget(self.w_options, 3, 0, 1, 4)
+
+        # 6) Trend line, Legend, Label mark (coluna de checkboxes, cada um com a sua caixa à direita) e, ao lado,
+        #    as cores (Colors + combo, paleta, Pick color), empilhadas. Bloco à parte do grid das colunas,
+        #    centralizado na janela.
+        self.ck_trend = QCheckBox()
         self.cb_trend = QComboBox()
-        self.cb_trend.addItems(
-            "None;Linear(1st degree);Quadratic(2nd degree);Cubic(3rd degree);"
-            "Moving Average;Logarithmic;Exponential".split(";")
-        )
-        grid.addWidget(self.cb_trend, 6, 1, 1, 1)
+        self.cb_trend.addItems([m for m in gc.TREND_MODES if m != "None"])
+        self.cb_trend.setEnabled(False)                    # habilita ao marcar "Trend line"
+        self.ck_trend.toggled.connect(self.cb_trend.setEnabled)
 
         self.ck_legend = QCheckBox()
-        grid.addWidget(self.ck_legend, 6, 2, 1, 1)
+        self.cb_legend_pos = QComboBox()
+        self.cb_legend_pos.addItems(list(gc.LEGEND_POSITIONS))
+        self.cb_legend_pos.setEnabled(False)
+        self.ck_legend.toggled.connect(self.cb_legend_pos.setEnabled)
 
         self.ck_label = QCheckBox()
-        grid.addWidget(self.ck_label, 6, 3, 1, 1)
+        # Casas decimais dos valores escritos por "Label mark" (spinbox + rótulo "Decimals" à direita dela)
+        self.sp_label_decimals = QSpinBox()
+        self.sp_label_decimals.setRange(0, 10)
+        self.sp_label_decimals.setValue(2)
+        self.sp_label_decimals.setFixedWidth(70)
+        self.sp_label_decimals.setEnabled(False)
+        self._lbl_casas = QLabel()
+        self._lbl_casas.setEnabled(False)
+        self.ck_label.toggled.connect(self.sp_label_decimals.setEnabled)
+        self.ck_label.toggled.connect(self._lbl_casas.setEnabled)
+        w_dec = QWidget()
+        row_dec = QHBoxLayout(w_dec)
+        row_dec.setContentsMargins(0, 0, 0, 0); row_dec.setSpacing(8)
+        row_dec.addWidget(self.sp_label_decimals); row_dec.addWidget(self._lbl_casas); row_dec.addStretch(1)
 
-        # 4) Colors
+        # Cores: combo de modo (Single color / Palette), combo de paletas e botão Pick color
         self._lbl_cores = QLabel()
-        grid.addWidget(self._lbl_cores, 8, 0)
-
         self.cb_colors = QComboBox()
-        self.cb_colors.addItems([
-            "Single color (all series)",
-            "Palette (multi-color)"
-        ])
-        grid.addWidget(self.cb_colors, 8, 1)
-        # Default: Palette (multi-color)
-        self.cb_colors.setCurrentText("Palette (multi-color)")
-
+        self.cb_colors.addItems([gc.COLOR_MODE_SINGLE, gc.COLOR_MODE_PALETTE])
+        self.cb_colors.setCurrentText(gc.COLOR_MODE_PALETTE)
         self.btn_color = QPushButton()
         self.btn_color.clicked.connect(self.pick_single_color)
-        grid.addWidget(self.btn_color, 8, 2)
-
         self.cb_palette = QComboBox()
-        self.cb_palette.addItems([
-            "Dark2",
-            "Set2",
-            "Set3",
-            "tab10",
-            "tab20",
-            "Paired",
-            "Accent",
-            "viridis",
-            "plasma",
-            "magma",
-            "cividis",
-        ])
-        grid.addWidget(self.cb_palette, 8, 3)
+        self.cb_palette.addItems(gc.PALETTES)
 
-        # Enable/disable palette button correctly when user changes mode
+        w_style = QWidget()
+        row_style = QHBoxLayout(w_style)
+        row_style.setContentsMargins(0, 0, 0, 0)
+        sg = QGridLayout()
+        sg.setHorizontalSpacing(8); sg.setVerticalSpacing(6)
+        sg.addWidget(self.ck_trend, 0, 0);  sg.addWidget(self.cb_trend, 0, 1)
+        sg.addWidget(self.ck_legend, 1, 0); sg.addWidget(self.cb_legend_pos, 1, 1)
+        sg.addWidget(self.ck_label, 2, 0);  sg.addWidget(w_dec, 2, 1)
+        sg.setColumnMinimumWidth(2, 36)                    # respiro entre as duas colunas
+        sg.addWidget(self._lbl_cores, 0, 3, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        sg.addWidget(self.cb_colors, 0, 4)
+        sg.addWidget(self.cb_palette, 1, 4)
+        sg.addWidget(self.btn_color, 2, 4)
+        row_style.addStretch(1)
+        row_style.addLayout(sg)
+        row_style.addStretch(1)
+        chart_layout.addWidget(w_style)                    # abaixo do grid, centralizado
         self.cb_colors.currentIndexChanged.connect(self._update_color_mode_ui)
-
-        # Apply initial state (Palette enabled, Pick color disabled)
         self._update_color_mode_ui()
-
-        # 5) X-axis label
-        self._lbl_rotulo_x = QLabel()
-        grid.addWidget(self._lbl_rotulo_x, 9, 0)
-        self.le_xlabel = QLineEdit()
-        grid.addWidget(self.le_xlabel, 9, 1, 1, 3)
-
-        # 6) Y-axis label
-        self._lbl_rotulo_y = QLabel()
-        grid.addWidget(self._lbl_rotulo_y, 10, 0)
-        self.le_ylabel = QLineEdit()
-        grid.addWidget(self.le_ylabel, 10, 1, 1, 3)
-
-        # 7) Z-axis label (for 3D mode)
-        self._lbl_rotulo_z = QLabel()
-        grid.addWidget(self._lbl_rotulo_z, 11, 0)
-        self.le_zlabel = QLineEdit()
-        grid.addWidget(self.le_zlabel, 11, 1, 1, 3)
 
         bottom = QHBoxLayout()
         bottom.setContentsMargins(14, 0, 14, 14)
-        # bottom.addStretch(1)
         self.btn_generate = QPushButton()
         self.btn_generate.setStyleSheet("""
     QPushButton {
@@ -2542,10 +1033,15 @@ class GraphGeneratorUI(QWidget):
         self.btn_generate.setMinimumHeight(40)
         self.btn_generate.setFixedWidth(200)
         self.btn_generate.clicked.connect(self.generate_chart)
+        bottom.addStretch(1)
         bottom.addWidget(self.btn_generate)
+        bottom.addStretch(1)
         root.addLayout(bottom)
 
+        self.cb_plot.currentTextChanged.connect(self._on_chart_changed)
         self._atualizar_textos()
+        self._update_option_panel()
+        self._update_interpretation()
 
     # --- Barra superior (ícone, versão, tema, idioma) -----------------------
     def _construir_cabecalho(self, root):
@@ -2601,276 +1097,323 @@ class GraphGeneratorUI(QWidget):
         self._idioma = idioma
         preferencias.definir_idioma(idioma)
         self._atualizar_textos()
+        self._render_dims()
+        self._update_interpretation()
 
     def _on_toggle_tema(self, ativo):
         self._tema_escuro = ativo
         preferencias.definir_tema_escuro(ativo)
         aplicar_tema(ativo)
 
+    def _t(self, chave, **kw):
+        return i18n.t(chave, self._idioma, **kw)
+
     def _atualizar_textos(self):
-        self.setWindowTitle(i18n.t("app_titulo", self._idioma))
-        self._titulo_label.setText(i18n.t("app_titulo", self._idioma))
-        self._versao_label.setText(i18n.t("app_versao", self._idioma, versao=versao.VERSAO))
-        self._toggle_tema.setText(i18n.t("tema_escuro", self._idioma))
-        self._btn_pt.setToolTip(i18n.t("tooltip_bandeira_pt", self._idioma))
-        self._btn_en.setToolTip(i18n.t("tooltip_bandeira_en", self._idioma))
+        t = self._t
+        self.setWindowTitle(t("app_titulo"))
+        self._titulo_label.setText(t("app_titulo"))
+        self._versao_label.setText(t("app_versao", versao=versao.VERSAO))
+        self._toggle_tema.setText(t("tema_escuro"))
+        self._btn_pt.setToolTip(t("tooltip_bandeira_pt"))
+        self._btn_en.setToolTip(t("tooltip_bandeira_en"))
 
-        self._lbl_titulo.setText(i18n.t("campo_titulo", self._idioma))
-        self.le_title.setPlaceholderText(i18n.t("opcional", self._idioma))
-        self._lbl_arquivo.setText(i18n.t("campo_arquivo", self._idioma))
-        self.btn_attach.setText(i18n.t("botao_selecionar_arquivo", self._idioma))
-        self._lbl_dimensoes.setText(i18n.t("campo_dimensoes", self._idioma))
-        self._lbl_selecionar_colunas.setText(i18n.t("campo_selecionar_colunas", self._idioma))
-        self._lbl_x.setText(i18n.t("campo_x", self._idioma))
-        self._lbl_y.setText(i18n.t("campo_y", self._idioma))
-        self._lbl_z.setText(i18n.t("campo_z", self._idioma))
+        self.grp_labels.setTitle(t("grp_rotulos"))
+        self.grp_chart.setTitle(t("grp_grafico"))
+        self._lbl_titulo.setText(t("campo_titulo"))
+        self.le_title.setPlaceholderText(t("opcional"))
+        self.btn_attach.setText(t("botao_selecionar_arquivo"))
+        self.ck_transpose.setText(t("plot_chk_transpose"))
+        self.ck_transpose.setToolTip(t("plot_tip_transpose"))
+        self.ck_3d.setToolTip(t("rl_tip_3d"))
+        self._refresh_3d_tooltip()
+        self._lbl_selecionar_colunas.setText(t("campo_selecionar_colunas"))
+        self._lbl_x.setText(t("campo_x"))
+        self._lbl_y.setText(t("campo_y"))
+        self.ck_3d.setText(t("campo_z"))
+        for lw in (self.lw_x, self.lw_y, self.lw_z):
+            lw.setToolTip(t("rl_tip_lists"))
+        self._lbl_interp_titulo.setText(t("rl_interp"))
 
-        self._lbl_tipo_grafico.setText(i18n.t("campo_tipo_grafico", self._idioma))
-        self._lbl_resolucao.setText(i18n.t("campo_resolucao", self._idioma))
-        self._lbl_tendencia.setText(i18n.t("campo_tendencia", self._idioma))
-        self.ck_legend.setText(i18n.t("check_legenda", self._idioma))
-        self.ck_label.setText(i18n.t("check_rotulo", self._idioma))
+        self._lbl_tipo_grafico.setText(t("campo_tipo_grafico"))
+        self.cb_plot.setToolTip(t("rl_tip_chart_type"))
+        self._lbl_resolucao.setText(t("campo_resolucao"))
+        self.ck_trend.setText(t("check_tendencia"))
+        self.ck_legend.setText(t("check_legenda"))
+        self.ck_label.setText(t("check_rotulo"))
+        self._lbl_casas.setText(t("campo_casas_decimais"))
+        self.sp_label_decimals.setToolTip(t("plot_tip_label_decimals"))
+        self._lbl_casas.setToolTip(t("plot_tip_label_decimals"))
+        self.cb_legend_pos.setToolTip(t("plot_tip_legend_pos"))
+        for key, (lbl, ed) in self._opt_widgets.items():
+            tip = t(f"plot_opt_{key}_tip")
+            ed.setToolTip(tip)
+            if lbl is not None:
+                lbl.setText(t(f"plot_opt_{key}"))
+                lbl.setToolTip(tip)
+            else:
+                ed.setText(t(f"plot_opt_{key}"))
+        samples = self._opt_widgets["samples"][1]
+        samples.setSpecialValueText(t("plot_opt_samples_all"))
 
-        self._lbl_cores.setText(i18n.t("campo_cores", self._idioma))
+        self._lbl_cores.setText(t("campo_cores"))
         # o botão de cor mostra o hex escolhido (não é texto traduzível);
         # só usa o texto padrão enquanto nenhuma cor foi escolhida ainda.
-        if not self.single_color:
-            self.btn_color.setText(i18n.t("botao_escolher_cor", self._idioma))
+        self._set_color_button_text()
 
-        self._lbl_rotulo_x.setText(i18n.t("campo_rotulo_x", self._idioma))
-        self.le_xlabel.setPlaceholderText(i18n.t("opcional", self._idioma))
-        self._lbl_rotulo_y.setText(i18n.t("campo_rotulo_y", self._idioma))
-        self.le_ylabel.setPlaceholderText(i18n.t("opcional", self._idioma))
-        self._lbl_rotulo_z.setText(i18n.t("campo_rotulo_z", self._idioma))
-        self.le_zlabel.setPlaceholderText(i18n.t("opcional", self._idioma))
+        self._lbl_rotulo_x.setText(t("campo_rotulo_x"))
+        self.le_xlabel.setPlaceholderText(t("opcional"))
+        self._lbl_rotulo_y.setText(t("campo_rotulo_y"))
+        self.le_ylabel.setPlaceholderText(t("opcional"))
+        self._lbl_rotulo_z.setText(t("campo_rotulo_z"))
+        self.le_zlabel.setPlaceholderText(t("opcional"))
 
-        self.btn_generate.setText(i18n.t("botao_gerar", self._idioma))
+        self.btn_generate.setText(t("botao_gerar"))
+
+    def _set_color_button_text(self):
+        if self.single_color:
+            self.btn_color.setText(self._t("rl_btn_color_chosen", color=self.single_color))
+        else:
+            self.btn_color.setText(self._t("botao_escolher_cor"))
 
     # =============================================== METHODS FOR GUI =========================================================
-    def _update_chart_type_options(self, df: pd.DataFrame):
-        # ===== 3D mode: only Scatter =====
-        if self.ck_3d.isChecked():
-            self.cb_plot.blockSignals(True)
-            self.cb_plot.clear()
-            self.cb_plot.addItems(["Scatter"])
-            self.cb_plot.setCurrentText("Scatter")
-            self.cb_plot.blockSignals(False)
-            return
+    def _is_num(self, colname) -> bool:
+        return colname in self._numeric_set
 
-        # ===== 2D mode: numeric X vs one or more numeric Y series =====
-        if self.ck_2d.isChecked():
-            base_2d = ["Scatter", "Line", "Area (Stacked)", "Area (Overlapped)"]
-            self.cb_plot.blockSignals(True)
-            cur = self.cb_plot.currentText()
-            self.cb_plot.clear()
-            self.cb_plot.addItems(base_2d)
-            self.cb_plot.setCurrentText(cur if cur in base_2d else "Scatter")
-            self.cb_plot.blockSignals(False)
-            return
+    def _refresh_3d_tooltip(self):
+        n = len(self._numeric_cols)
+        if self._last_df is not None and n < 3:
+            self.ck_3d.setToolTip(self._t("plot_tip_dim_disabled", need=3, found=n))
+        else:
+            self.ck_3d.setToolTip(self._t("rl_tip_3d"))
 
-        # ===== 1D mode: keep all options =====
-        base_1d = [
-            "Bar", "Line", "Scatter",
-            "Area (Stacked)", "Area (Overlapped)",
-            "Box Plot", "Heatmap",
-            "Violin", "Histogram", "Density(KDE)"
-        ]
-
-        self.cb_plot.blockSignals(True)
+    def _update_chart_type_options(self):
+        """3D: só Scatter; nos demais, todos os tipos. Mantém o tipo atual quando continua válido."""
+        options = gc.CHART_TYPES_3D if self.ck_3d.isChecked() else gc.CHART_TYPES_1D
         cur = self.cb_plot.currentText()
+        self.cb_plot.blockSignals(True)
         self.cb_plot.clear()
-        self.cb_plot.addItems(base_1d)
-        if cur in base_1d:
-            self.cb_plot.setCurrentText(cur)
+        self.cb_plot.addItems(options)
+        self.cb_plot.setCurrentText(cur if cur in options else options[0])
         self.cb_plot.blockSignals(False)
+        self._update_option_panel()
+
+    def _on_chart_changed(self, _text=""):
+        self._update_option_panel()
+        self._update_interpretation()
+
+    def _update_option_panel(self):
+        """Mostra, numa única linha centralizada abaixo do "Tipo de gráfico", as opções do tipo escolhido (catálogo
+        gc.CHART_OPTIONS) mais "Samples", que vale para todos. As dos demais tipos ficam ocultas e guardam o valor."""
+        row = self.row_options
+        while row.count():
+            row.takeAt(0)
+        for lbl, ed in self._opt_widgets.values():
+            for w_ in (lbl, ed):
+                if w_ is not None:
+                    w_.hide()
+        row.addStretch(1)
+        for n, key in enumerate(gc.chart_option_keys(self.cb_plot.currentText())):
+            lbl, ed = self._opt_widgets[key]
+            if n:
+                row.addSpacing(14)
+            if lbl is not None:
+                row.addWidget(lbl, alignment=Qt.AlignmentFlag.AlignVCenter)
+                lbl.show()
+            row.addWidget(ed, alignment=Qt.AlignmentFlag.AlignVCenter)
+            ed.show()
+        row.addStretch(1)
+
+    def _collect_options(self, chart):
+        out = {}
+        for key in gc.chart_option_keys(chart):
+            ed = self._opt_widgets[key][1]
+            if isinstance(ed, QCheckBox):
+                out[key] = ed.isChecked()
+            elif isinstance(ed, QComboBox):
+                out[key] = ed.currentText()
+            else:
+                out[key] = ed.value()
+        return out
 
     def _update_color_mode_ui(self):
         is_single = self.cb_colors.currentText().startswith("Single")
-        self.btn_color.setEnabled(is_single)     # Single => enable Pick color
-        self.cb_palette.setEnabled(not is_single) # Palette => enable combobox
+        self.btn_color.setEnabled(is_single)       # Single => habilita "Pick color"
+        self.cb_palette.setEnabled(not is_single)  # Palette => habilita a paleta
 
-    def _refresh_column_lists_by_mode(self):
-        """
-        1D: X shows ALL columns (categorical for classes/frequency, or numeric
-            e.g. an "epoch"/index column to plot against one or more Y series);
-            Y shows ONLY numeric (multi-select); Z disabled
-        2D: X shows ONLY numeric (single); Y shows ONLY numeric (multi-select); Z disabled
-        3D: X/Y/Z show ONLY numeric; Z enabled
-        """
-
-        if self._last_df is None:
-            return
-
-        is_1d = self.ck_1d.isChecked()
-        is_2d = self.ck_2d.isChecked()
-        is_3d = self.ck_3d.isChecked()
-
-        # choose what each list should display
-        if is_1d:
-            x_cols = self._all_cols
-            y_cols = self._numeric_cols
-            z_cols = []
-        else:
-            # 2D and 3D: only numeric columns everywhere
-            x_cols = self._numeric_cols
-            y_cols = self._numeric_cols
-            z_cols = self._numeric_cols if is_3d else []
-
-        # clear selections first (avoid “stale” invalid selections)
-        self.lw_x.blockSignals(True)
-        self.lw_y.blockSignals(True)
-        self.lw_z.blockSignals(True)
-
-        self.lw_x.clear()
-        self.lw_y.clear()
-        self.lw_z.clear()
-
-        self.lw_x.addItems(x_cols)
-        self.lw_y.addItems(y_cols)
-        self.lw_z.addItems(z_cols)
-
-        # selection modes
-        if is_1d:
-            # NOVO: permitir múltiplas colunas categóricas em X no modo 1D
-            self.lw_x.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-            self.lw_y.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-            self.lw_z.setEnabled(False)
-
-        elif is_2d:
-            self.lw_x.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-            self.lw_y.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-            self.lw_z.setEnabled(False)
-
-        else:
-            # 3D
-            self.lw_x.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-            self.lw_y.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-            self.lw_z.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-            self.lw_z.setEnabled(True)
-
-        self.lw_x.blockSignals(False)
-        self.lw_y.blockSignals(False)
-        self.lw_z.blockSignals(False)
-
-        # optionally: auto-select sensible defaults
-        # 1D: pick first categorical as X
-        if is_1d and self.lw_x.count() > 0 and len(self.lw_x.selectedItems()) == 0:
-            self.lw_x.setCurrentRow(0)
-        # 2D/3D: pick first numeric as X and second numeric as Y if possible
-        if (is_2d or is_3d) and self.lw_x.count() > 0:
-            self.lw_x.setCurrentRow(0)
-        if (is_2d or is_3d) and self.lw_y.count() > 1:
-            self.lw_y.setCurrentRow(1)
-        if is_3d and self.lw_z.count() > 2:
-            self.lw_z.setCurrentRow(2)
-
-    def _on_dim_changed(self):
-        sender = self.sender()
-
-        # exclusividade
-        if sender == self.ck_1d and self.ck_1d.isChecked():
-            self.ck_2d.setChecked(False)
-            self.ck_3d.setChecked(False)
-        elif sender == self.ck_2d and self.ck_2d.isChecked():
-            self.ck_1d.setChecked(False)
-            self.ck_3d.setChecked(False)
-        elif sender == self.ck_3d and self.ck_3d.isChecked():
-            self.ck_1d.setChecked(False)
-            self.ck_2d.setChecked(False)
-
-        is_1d = self.ck_1d.isChecked()
-        is_2d = self.ck_2d.isChecked()
-        is_3d = self.ck_3d.isChecked()
-
-        # Z só em 3D
-        self.lw_z.setEnabled(is_3d)
-
-        # Em 1D: Y multi; Em 2D: Y single; Em 3D: X/Y/Z single
-        if is_1d:
-            self.lw_y.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-            self.lw_y.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-            self.lw_z.setEnabled(False)
-
-        elif is_2d:
-            self.lw_y.clearSelection()
-            self.lw_y.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-            self.lw_z.setEnabled(False)
-
-        else:
-            # 3D
-            self.lw_y.clearSelection()
-            self.lw_z.clearSelection()
-
-            self.lw_y.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-            self.lw_z.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-
-            self.lw_z.setEnabled(True)
-
-        # refresh visible columns when dimension changes
-        self._refresh_column_lists_by_mode()
-
-        # update chart options as well (2D/3D -> scatter only, etc.)
-        if self._last_df is not None:
-            self._update_chart_type_options(self._last_df)
-        # refresh visible columns when dimension changes
-        self._refresh_column_lists_by_mode()
-
-        # update chart options as well (2D/3D -> scatter only, etc.)
-        if self._last_df is not None:
-            self._update_chart_type_options(self._last_df)
-
-        # Atualiza opções de gráficos (se já tiver df carregado)
-        if hasattr(self, "_last_df") and self._last_df is not None:
-            self._update_chart_type_options(self._last_df)
-
-    def _populate_column_lists(self, df: pd.DataFrame):
-        self._last_df = df
-
-        self._all_cols = [str(c) for c in df.columns]
-
-        # classify columns
-        numeric_cols = []
-        categorical_cols = []
-
-        for c in df.columns:
-            name = str(c)
-            if self._is_column_numeric(df, name):
-                numeric_cols.append(name)
-            else:
-                categorical_cols.append(name)
-
-        self._numeric_cols = numeric_cols
-        self._categorical_cols = categorical_cols
-
-        # enable/disable dimension checkboxes based on numeric columns count
-        nnum = len(self._numeric_cols)
-        self.ck_2d.setEnabled(nnum >= 2)
-        self.ck_3d.setEnabled(nnum >= 3)
-
-        # if user selected an invalid dimension (e.g. 3D but not enough numeric cols), fallback to 1D
-        if self.ck_3d.isChecked() and not self.ck_3d.isEnabled():
-            self.ck_1d.setChecked(True)
-        if self.ck_2d.isChecked() and not self.ck_2d.isEnabled():
-            self.ck_1d.setChecked(True)
-
-        # refresh visible columns based on current mode
-        self._refresh_column_lists_by_mode()
-        self._update_chart_type_options(df)
+    # ---- seleção de colunas (a ordem de seleção é a ordem no gráfico) ------------------------------------------------------
+    def _sync_order(self, lw):
+        sel = [lw.item(i).text() for i in range(lw.count()) if lw.item(i).isSelected()]
+        keep = [c for c in self._sel_order.get(lw, []) if c in set(sel)]
+        have = set(keep)
+        self._sel_order[lw] = keep + [c for c in sel if c not in have]
 
     def _get_selected_columns(self, lw: QListWidget):
-        return [it.text() for it in lw.selectedItems()]
+        """Colunas selecionadas em `lw`, na ORDEM EM QUE FORAM SELECIONADAS."""
+        self._sync_order(lw)
+        return list(self._sel_order[lw])
 
-    def _is_column_numeric(self, df: pd.DataFrame, colname: str) -> bool:
-        if colname not in df.columns:
-            return False
-        s = _series_to_numeric(df[colname])
-        return s.notna().mean() >= 0.5
+    def _on_selection_changed(self):
+        lw = self.sender()
+        if lw is not None:
+            self._sync_order(lw)
+        self._update_interpretation()
+
+    def _refresh_column_lists(self):
+        """X lista TODAS as colunas e Y só as numéricas (várias seleções); Z (só no 3D) as numéricas, uma por vez."""
+        if self._last_df is None:
+            return
+        is_3d = self.ck_3d.isChecked()
+        lists = (self.lw_x, self.lw_y, self.lw_z)
+        for lw in lists:
+            lw.blockSignals(True)
+            lw.clear()
+            self._sel_order[lw] = []
+        self.lw_x.addItems(self._all_cols)
+        self.lw_y.addItems(self._numeric_cols)
+        self.lw_z.addItems(self._numeric_cols if is_3d else [])
+        self.lw_x.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        mode_single = QAbstractItemView.SelectionMode.SingleSelection
+        mode_multi = QAbstractItemView.SelectionMode.ExtendedSelection
+        self.lw_y.setSelectionMode(mode_single if is_3d else mode_multi)
+        self.lw_z.setSelectionMode(mode_single)
+        self.lw_z.setEnabled(is_3d)
+        for lw in lists:
+            lw.blockSignals(False)
+
+        # seleções padrão: 3D = 1ª numérica em X, 2ª em Y, 3ª em Z; senão, a 1ª coluna em X
+        if is_3d and self._numeric_cols:
+            self.lw_x.setCurrentRow(self._all_cols.index(self._numeric_cols[0]))
+            if len(self._numeric_cols) > 1:
+                self.lw_y.setCurrentRow(1)
+            if len(self._numeric_cols) > 2:
+                self.lw_z.setCurrentRow(2)
+        elif self.lw_x.count() > 0:
+            self.lw_x.setCurrentRow(0)
+        for lw in lists:
+            self._sync_order(lw)
+        self._update_interpretation()
+
+    def _on_dim_changed(self, _state=None):
+        self._update_chart_type_options()
+        self._refresh_column_lists()
+
+    # ---- interpretação da seleção --------------------------------------------------------------------------------------------
+    def _current_plan(self):
+        """RolePlan da seleção atual (ou PlanError)."""
+        chart = "Scatter" if self.ck_3d.isChecked() else self.cb_plot.currentText().strip()
+        return gc.resolve_roles(
+            chart, self._get_selected_columns(self.lw_x), self._get_selected_columns(self.lw_y),
+            self._get_selected_columns(self.lw_z), self._is_num, dim3=self.ck_3d.isChecked(),
+            auto_group=gc._find_group_column(self._last_df) if self._last_df is not None else None)
+
+    def _format_error(self, err) -> str:
+        p = dict(err.params)
+        for k in ("what", "tip"):
+            if k in p:
+                p[k] = self._t(p[k])
+        for k in ("n", "max"):
+            if k in p and isinstance(p[k], int):
+                p[k] = f"{p[k]:,}".replace(",", " ")
+        return self._t(err.key, **p)
+
+    def _summary_text(self, plan) -> str:
+        parts = []
+        for role, value in plan.summary:
+            if role == "count":
+                parts.append(f"{self._t('rl_role_count')} {value}")
+            elif role == "stat":
+                stat = self._opt_widgets["bar_stat"][1].currentText()
+                parts.append(f"{self._t('rl_role_stat')} = {self._t('plot_ylabel_stat_' + gc.bar_stat_slug(stat))}")
+            else:
+                parts.append(f"{self._t('rl_role_' + role)} = {value}")
+        return f"{plan.chart}: " + " · ".join(parts)
+
+    def _auto_stat(self, plan):
+        """Statistic padrão da seleção: "Single Value" quando cada categoria (ou valor de X) ocorre uma só vez, "Mean ± SD"
+        quando alguma se repete. Vale só até o usuário escolher uma estatística; abrir outro arquivo volta ao automático."""
+        ed = self._opt_widgets["bar_stat"][1]
+        if getattr(self, "_stat_manual", False):
+            return
+        try:
+            stat = gc.suggest_bar_stat(plan, self._last_df)
+        except Exception:
+            return
+        if stat and ed.currentText() != stat:
+            ed.blockSignals(True)
+            ed.setCurrentText(stat)
+            ed.blockSignals(False)
+
+    def _update_interpretation(self, *_):
+        if not hasattr(self, "lbl_interp"):
+            return
+        if self._last_df is None:
+            self.lbl_interp.setText("")
+            self.lbl_interp.setToolTip("")
+            return
+        try:
+            plan = self._current_plan()
+        except gc.PlanError as e:
+            self.lbl_interp.setStyleSheet(f"color: {self.NOTE_COLOR};")
+            self.lbl_interp.setText(self._format_error(e))
+            self.lbl_interp.setToolTip("")
+            return
+        self._auto_stat(plan)
+        text = self._summary_text(plan)
+        note = "\n".join(self._t(k, **p) for k, p in plan.notices)
+        if note:
+            self.lbl_interp.setStyleSheet(f"color: {self.DF_DIMS_COLOR};")
+            self.lbl_interp.setText(text + "  ⚠")
+            self.lbl_interp.setToolTip(note)
+        else:
+            self.lbl_interp.setStyleSheet(f"color: {self.DF_DIMS_COLOR};")
+            self.lbl_interp.setText(text)
+            self.lbl_interp.setToolTip("")
+
+    # ---- tabela, colunas e dimensões ----------------------------------------------------------------------------------------
+    def _render_dims(self):
+        if not self._dims:
+            self.lbl_dims.clear()
+            return
+        fmt = (lambda n: f"{n:,}".replace(",", ".")) if self._idioma == "pt" else (lambda n: f"{n:,}")
+        rows, cols = self._dims
+        self.lbl_dims.setText(f"{self._t('df_dims_cols', n=fmt(cols))}<br>{self._t('df_dims_rows', n=fmt(rows))}")
+
+    def _current_table(self):
+        """Tabela em uso: a lida do arquivo ou, com "Transpose" marcado, a sua transposta."""
+        if self._df_raw is None:
+            return None
+        return gc.transpose_table(self._df_raw) if self.ck_transpose.isChecked() else self._df_raw.copy()
+
+    def _on_transpose_toggled(self, _checked=False):
+        if self._df_raw is None:
+            return
+        self._set_table(self._current_table())
+
+    def _set_table(self, df: pd.DataFrame):
+        """Define a tabela em uso e repopula listas, dimensões e tipos de gráfico."""
+        self._last_df = df
+        self._dims = (len(df), df.shape[1])
+        self._render_dims()
+        self._all_cols = [str(c) for c in df.columns]
+        self._numeric_cols = [c for c in self._all_cols if gc.column_is_numeric(df[c])]
+        self._numeric_set = set(self._numeric_cols)
+        n_num = len(self._numeric_cols)
+        # 3D precisa de >= 3 colunas numéricas
+        self.ck_3d.setEnabled(n_num >= 3)
+        if self.ck_3d.isChecked() and not self.ck_3d.isEnabled():
+            self.ck_3d.setChecked(False)
+        self._refresh_3d_tooltip()
+        self._update_chart_type_options()
+        self._refresh_column_lists()
+
+    def _populate_column_lists(self, df: pd.DataFrame):
+        self._set_table(df)
 
     def pick_single_color(self):
         c = QColorDialog.getColor(parent=self)
         if c and c.isValid():
             self.single_color = c.name()
-            self.btn_color.setText(f"Color: {self.single_color}")
+            self._set_color_button_text()
 
     def show_dataframe(self, df: pd.DataFrame):
         dialog = QDialog(self)
@@ -2879,12 +1422,13 @@ class GraphGeneratorUI(QWidget):
 
         table = QTableWidget()
         max_rows = min(200, len(df))
+        max_cols = min(100, len(df.columns))          # tabelas transpostas podem ter milhares de colunas
         table.setRowCount(max_rows)
-        table.setColumnCount(len(df.columns))
-        table.setHorizontalHeaderLabels([str(c) for c in df.columns])
+        table.setColumnCount(max_cols)
+        table.setHorizontalHeaderLabels([str(c) for c in df.columns[:max_cols]])
 
         for i in range(max_rows):
-            for j, col in enumerate(df.columns):
+            for j in range(max_cols):
                 val = df.iloc[i, j]
                 table.setItem(i, j, QTableWidgetItem("" if pd.isna(val) else str(val)))
 
@@ -2941,6 +1485,33 @@ class GraphGeneratorUI(QWidget):
         dialog.resize(900, 500)
         dialog.exec()
 
+    def _msg(self, kind, key, **kw):
+        """Mostra uma mensagem traduzida (kind: "warning", "information" ou "critical")."""
+        titulo = {"warning": "msg_titulo_aviso", "information": "msg_titulo_info", "critical": "msg_titulo_erro"}[kind]
+        getattr(QMessageBox, kind)(self, self._t(titulo), self._t(key, **kw))
+
+    def _report_empty_values(self):
+        """Ao carregar a tabela, informa quantos valores vazios/nulos há em cada coluna (da tabela em uso) e o que
+        saiu por estar totalmente vazio. Sem vazios nem remoções, não mostra nada."""
+        df = self._last_df
+        if df is None:
+            return
+        dropped_cols, dropped_rows = self._dropped
+        parts = []
+        counts = gc.empty_value_counts(df)
+        if counts:
+            n_rows, limit = len(df), 25
+            fmt = lambda n: f"{n:,}".replace(",", " ")
+            lines = "\n".join(f"  • {c}: {fmt(n)} ({100.0 * n / n_rows:.1f}%)" for c, n in counts[:limit])
+            if len(counts) > limit:
+                lines += "\n" + self._t("plot_msg_empty_more", n=len(counts) - limit)
+            parts.append(self._t("plot_msg_empty_values", ncols=len(counts), total=fmt(sum(n for _, n in counts)),
+                                 rows=fmt(n_rows), lines=lines))
+        if dropped_cols or dropped_rows:
+            parts.append(self._t("plot_msg_empty_removed", cols=len(dropped_cols), rows=dropped_rows))
+        if parts:
+            QMessageBox.information(self, self._t("msg_titulo_info"), "\n\n".join(parts))
+
     def attach_file(self):
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -2950,293 +1521,93 @@ class GraphGeneratorUI(QWidget):
         )
         if not path:
             return
+        self.load_file(path)
 
+    def load_file(self, path: str):
+        """Lê o arquivo, limpa os valores vazios, preenche as listas e mostra a tabela e o resumo de vazios."""
+        try:
+            df = load_xy_table(path, parent=self)
+            df, dropped_cols, dropped_rows = gc.clean_empty_values(df)
+            if df.empty:
+                self._msg("warning", "rl_msg_df_empty")
+                return
+        except Exception as e:
+            self._msg("critical", "rl_msg_read_error", e=e)
+            return
         self.file_path = path
         self.le_file.setText(path)
-
-        try:
-            df = load_xy_table(self.file_path, parent=self)
-            # Fill mapping selectors
-            self._populate_column_lists(df)
-            self.show_dataframe(df)
-        except Exception as e:
-            QMessageBox.critical(self, "File read error", str(e))
-            return
+        self._df_raw = df
+        self._stat_manual = False                   # outra tabela: a Statistic volta a ser escolhida pelos dados
+        self._dropped = (dropped_cols, dropped_rows)
+        self._set_table(self._current_table())      # já transposta se "Transpose" estiver marcado
+        self.show_dataframe(self._last_df)
+        self._report_empty_values()
 
     def generate_chart(self):
-        if not self.file_path:
-            _warn(self, "Warning", "Please select a CSV or XLSX file.")
+        if self._last_df is None or not self.file_path:
+            self._msg("warning", "rl_msg_no_file")
             return
 
         dpi_txt = (self.le_dpi.text() or "").strip()
         if not dpi_txt:
-            _warn(self, "Warning", "Please enter the resolution (dpi).")
+            self._msg("warning", "rl_msg_no_dpi")
             return
-
         try:
             dpi = int(dpi_txt)
             if dpi <= 0:
                 raise ValueError
         except Exception:
-            _warn(self, "Warning", "DPI must be a valid integer (e.g., 300).")
+            self._msg("warning", "rl_msg_bad_dpi")
             return
 
-        plot_type = self.cb_plot.currentText().strip()
-        if plot_type not in PLOTTERS:
-            _warn(self, "Warning", "Please select a chart type.")
+        is_3d = self.ck_3d.isChecked()
+        plot_type = "Scatter" if is_3d else self.cb_plot.currentText().strip()
+        if plot_type not in gc.PLOTTERS:
             return
 
+        # 1) papéis das colunas: erro (seleção inválida) ou avisos (papel que o gráfico não usa)
         try:
-            df = load_xy_table(self.file_path, parent=self)
-        except Exception as e:
-            _warn(self, "File read error", str(e))
+            plan = self._current_plan()
+        except gc.PlanError as e:
+            QMessageBox.warning(self, self._t("msg_titulo_aviso"), self._format_error(e))
             return
+        if plan.notices:
+            text = "\n\n".join(self._t(k, **p) for k, p in plan.notices) + "\n\n" + self._t("rl_notice_question")
+            yes = QMessageBox.StandardButton.Yes
+            if QMessageBox.question(self, self._t("rl_notice_title"), text,
+                                    yes | QMessageBox.StandardButton.No, yes) != yes:
+                return
 
-        title = (self.le_title.text() or "").strip()
-        trend_mode = self.cb_trend.currentText().strip()
-        # Trendline só vale para estes gráficos (nos demais, ignora)
-        trend_allowed = {"Bar", "Line", "Scatter", "Area (Stacked)", "Area (Overlapped)"}
-        trend_mode_effective = trend_mode if plot_type in trend_allowed else "None"
-        show_legend = self.ck_legend.isChecked()        
-        label_mark = self.ck_label.isChecked()
-        xlabel = (self.le_xlabel.text() or "").strip()
-        ylabel = (self.le_ylabel.text() or "").strip()
-        zlabel = (self.le_zlabel.text() or "").strip()
+        trend_mode = self.cb_trend.currentText().strip() if self.ck_trend.isChecked() else "None"
+        if is_3d and trend_mode != "None":
+            QMessageBox.information(self, self._t("msg_titulo_info"), self._t("rl_msg_3d_trend_ignored"))
         color_mode = self.cb_colors.currentText()
-        palette_name = self.cb_palette.currentText()
         single_color = self.single_color
         if color_mode.startswith("Single") and not single_color:
             single_color = "#1f77b4"
+        opts = self._collect_options(plot_type)
+        opts["legend_loc"] = self.cb_legend_pos.currentText()
+        style = dict(
+            dpi=dpi, trend_mode=trend_mode, show_legend=self.ck_legend.isChecked(), label_mark=self.ck_label.isChecked(),
+            label_decimals=self.sp_label_decimals.value(), title=(self.le_title.text() or "").strip(), xlabel=(self.le_xlabel.text() or "").strip(),
+            ylabel=(self.le_ylabel.text() or "").strip(), zlabel=(self.le_zlabel.text() or "").strip(),
+            color_mode=color_mode, palette_name=self.cb_palette.currentText(), single_color=single_color)
 
-        # ---------- 1D MODE ----------
-        if self.ck_1d.isChecked():
-            sel_x = self._get_selected_columns(self.lw_x)
-            sel_y = self._get_selected_columns(self.lw_y)
-
-            # If user selected something, enforce mapping; otherwise fallback to current auto-extract
-            if sel_x or sel_y:
-                if len(sel_x) < 1:
-                    _warn(self, "Warning", "In 1D mode you must select at least ONE X column (classes/labels).")
-                    return
-
-                x_col = sel_x[0]
-
-                # =========================================================
-                # NOVO COMPORTAMENTO:
-                # Se Y não foi selecionado, Y = frequência das categorias
-                # - agora suporta 1 OU VÁRIOS X selecionados (modo 1D)
-                # - Nesse modo (contagem de frequência), X precisa ser categórico.
-                #   Quando o usuário seleciona Y manualmente, X pode ser numérico
-                #   (ex.: "epoch") para comparar várias colunas Y ao longo dele.
-                # =========================================================
-                if len(sel_y) == 0:
-                    x_cols = sel_x[:]  # pode ter 1 ou mais
-
-                    # valida: todas as X precisam ser categóricas
-                    bad_x = [c for c in x_cols if self._is_column_numeric(df, c)]
-                    if bad_x:
-                        _warn(self, "Warning", f"In 1D mode, to compute frequency (no Y selected) X must be categorical. These X columns look numeric: {', '.join(bad_x)}. Select one or more Y columns to plot a numeric X instead.")
-                        return
-
-                    # 1) coleta categorias (união) preservando ordem de aparição (por coluna)
-                    all_cats = []
-                    seen = set()
-                    for xc in x_cols:
-                        s = df[xc].dropna().astype(str)
-                        for v in pd.unique(s):
-                            if v not in seen:
-                                seen.add(v)
-                                all_cats.append(v)
-
-                    if len(all_cats) == 0:
-                        _warn(self, "Warning", "Selected X column(s) have no valid values to compute frequency.")
-                        return
-
-                    # 2) monta dataframe: X (categorias) + uma coluna de frequência por X selecionado
-                    mapped = pd.DataFrame({"X": all_cats})
-
-                    for xc in x_cols:
-                        s = df[xc].dropna().astype(str)
-                        freq = s.value_counts()
-                        mapped[str(xc)] = pd.Series(freq).reindex(all_cats).fillna(0).astype(int).to_numpy()
-
-                    df = mapped  # <- sobrescreve df, plotters seguem funcionando
-
-                    # labels padrão (se usuário não preencheu)
-                    if not xlabel:
-                        xlabel = "Category"
-                    if not ylabel:
-                        ylabel = "Frequency"
-
-                else:
-                    # =========================================================
-                    # Y selecionado manualmente -> usa colunas numéricas selecionadas.
-                    # X pode ser categórico (classes) OU numérico (ex.: "epoch"),
-                    # permitindo comparar várias colunas Y ao longo de um eixo X numérico.
-                    # =========================================================
-                    if len(sel_y) > 0 and len(sel_x) != 1:
-                        _warn(self, "Warning", "In 1D mode, when you select Y values, you must select exactly ONE X column.")
-                        return
-                    bad_y = [c for c in sel_y if not self._is_column_numeric(df, c)]
-                    if bad_y:
-                        _warn(self, "Warning", f"These Y columns are not numeric (or not mostly numeric): {', '.join(bad_y)}")
-                        return
-
-                    mapped = pd.DataFrame()
-                    if self._is_column_numeric(df, x_col):
-                        mapped["X"] = _series_to_numeric(df[x_col])
-                    else:
-                        mapped["X"] = df[x_col].astype(str)
-
-                    for c in sel_y:
-                        mapped[c] = df[c]
-
-                    df = mapped  # <- overwrite df, then your existing plotters keep working
-            
-        
-        # ---------- 2D MODE ----------
-        if self.ck_2d.isChecked():
-            sel_x = self._get_selected_columns(self.lw_x)
-            sel_y = self._get_selected_columns(self.lw_y)  # 2D now allows one OR SEVERAL Y series
-
-            if len(sel_x) != 1 or len(sel_y) < 1:
-                _warn(self, "Warning", "In 2D mode you must select exactly ONE numeric X column and at least ONE numeric Y column.")
-                return
-
-            x_col = sel_x[0]
-
-            # both must be numeric
-            if not self._is_column_numeric(df, x_col):
-                _warn(self, "Warning", "In 2D mode, X must be numeric.")
-                return
-
-            bad_y = [c for c in sel_y if not self._is_column_numeric(df, c)]
-            if bad_y:
-                _warn(self, "Warning", f"In 2D mode, Y must be numeric. These Y columns look non-numeric: {', '.join(bad_y)}")
-                return
-
-            group_col = _find_group_column(df)
-
-            # Coloring by a "Class/Group" column only makes sense for a single
-            # Y series plotted as Scatter; keep that behavior. Otherwise (several
-            # Y columns selected, and/or Line/Area chosen) fall back to the
-            # generic multi-series plotters so the Y columns can be compared.
-            if plot_type == "Scatter" and len(sel_y) == 1 and group_col is not None:
-                y_col = sel_y[0]
-                fig = plot_scatter_2D(
-                    df=df,
-                    x_col=x_col,
-                    y_col=y_col,
-                    group_col=group_col,
-                    title=title or "Scatter Plot",
-                    xlabel=xlabel or x_col,
-                    ylabel=ylabel or y_col,
-                    palette_name=palette_name,
-                    single_color=single_color,
-                    color_mode=color_mode,
-                    label_mark=label_mark,
-                    trend_mode=trend_mode_effective,
-                    show_legend=show_legend
-                )
-            else:
-                # One or more numeric Y series plotted against a numeric X axis.
-                mapped = pd.DataFrame({"X": _series_to_numeric(df[x_col])})
-                for c in sel_y:
-                    mapped[c] = df[c]
-
-                plotter_2d = PLOTTERS.get(plot_type, plot_scatter)
-                fig = plotter_2d(
-                    df=mapped,
-                    dpi=dpi,
-                    trend_mode=trend_mode_effective,
-                    show_legend=show_legend,
-                    label_mark=label_mark,
-                    title=title or (f"{plot_type}: {x_col} vs {', '.join(sel_y)}"),
-                    xlabel=xlabel or x_col,
-                    ylabel=ylabel or (sel_y[0] if len(sel_y) == 1 else "Y"),
-                    color_mode=color_mode if len(sel_y) > 1 else "Single color (all series)",
-                    palette_name=palette_name,
-                    single_color=single_color
-                )
-
-            self.viewer = PlotViewer(fig, dpi=dpi, parent=self)
-            self.viewer.show()
-            return
-
-        # ---------- 3D MODE ----------
-        if self.ck_3d.isChecked():
-            # Chart type forced to Scatter
-            if self.cb_plot.currentText().strip() != "Scatter":
-                self.cb_plot.setCurrentText("Scatter")
-
-            sel_x = self._get_selected_columns(self.lw_x)
-            sel_y = self._get_selected_columns(self.lw_y)
-            sel_z = self._get_selected_columns(self.lw_z)
-
-            if len(sel_x) != 1 or len(sel_y) != 1 or len(sel_z) != 1:
-                _warn(self, "Warning", "In 3D mode you must select exactly ONE numeric column for X, Y, and Z.")
-                return
-
-            x_col, y_col, z_col = sel_x[0], sel_y[0], sel_z[0]
-
-            # Must be numeric
-            bad = [c for c in (x_col, y_col, z_col) if not self._is_column_numeric(df, c)]
-            if bad:
-                _warn(self, "Warning", f"In 3D mode, X/Y/Z must be numeric. Non-numeric (or mostly non-numeric): {', '.join(bad)}")
-                return
-
-            # Trendline not supported in 3D
-            if trend_mode != "None":
-                QMessageBox.information(
-                    self,
-                    "Info",
-                    "Trendline is not supported in 3D scatter. It will be ignored."
-                )
-
-            group_col = _find_group_column(df)
-
-            fig = plot_scatter_3D(
-                df=df,
-                x_col=x_col,
-                y_col=y_col,
-                z_col=z_col,
-                group_col=group_col,
-                title=title or f"3D Scatter: {x_col} vs {y_col} vs {z_col}",
-                xlabel=xlabel or x_col,
-                ylabel=ylabel or y_col,
-                zlabel=zlabel or z_col,
-                palette_name=palette_name,
-                single_color=single_color,
-                color_mode=color_mode,
-                label_mark=label_mark,
-                show_legend=show_legend
-            )
-
-            self.viewer = PlotViewer(fig, dpi=dpi, parent=self)
-            self.viewer.show()
-            return     
-
+        # 2) dados + desenho
         try:
-            plotter = PLOTTERS[plot_type]
-            fig = plotter(
-                df=df,
-                dpi=dpi,
-                trend_mode=trend_mode_effective,
-                show_legend=show_legend,
-                label_mark=label_mark,
-                title=title,
-                xlabel=xlabel,
-                ylabel=ylabel,
-                color_mode=color_mode,
-                palette_name=palette_name,
-                single_color=single_color
-            )
+            fig = gc.execute_plan(plan, self._last_df, opts, style, tr=self._t)
+        except gc.PlanError as e:
+            QMessageBox.warning(self, self._t("msg_titulo_aviso"), self._format_error(e))
+            return
         except Exception as e:
-            _warn(self, "Chart generation 1D mode error", str(e))
+            self._msg("warning", "rl_msg_chart_error", chart=plot_type, e=e)
             return
 
         self.viewer = PlotViewer(fig, dpi=dpi, parent=self)
-        self.viewer.show()   
+        self.viewer.show()
+
+
+
 # ==========================================================================================================================================
 # ====================================================== MAIN FUNCTION =====================================================================
 # ==========================================================================================================================================

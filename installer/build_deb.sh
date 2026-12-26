@@ -43,9 +43,9 @@ mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/share/doc/graphgenerator"
 
 # --- arquivos do app --------------------------------------------------
-# App de arquivo único (GraphGenerator.py) + módulos irmãos (versionamento,
-# idioma, preferências, tema) + a arte em Midia/.
-cp "$RAIZ/GraphGenerator.py" "$RAIZ/versao.py" "$RAIZ/i18n.py" \
+# Interface (GraphGenerator.py) + núcleo de plotagem sem Qt (graph_core.py) +
+# módulos irmãos (versionamento, idioma, preferências, tema) + a arte em Midia/.
+cp "$RAIZ/GraphGenerator.py" "$RAIZ/graph_core.py" "$RAIZ/versao.py" "$RAIZ/i18n.py" \
    "$RAIZ/preferencias.py" "$RAIZ/estilo.py" "$STAGE$APP/"
 cp -r "$RAIZ/Midia" "$STAGE$APP/"
 [ -f "$RAIZ/README.md" ] && cp "$RAIZ/README.md" "$STAGE$APP/"

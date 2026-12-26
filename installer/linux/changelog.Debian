@@ -1,3 +1,64 @@
+graphgenerator (0.2.0-1) unstable; urgency=low
+
+  * Papeis das colunas: a selecao e lida do mesmo jeito em qualquer grafico
+    (X numerica = eixo; X categorica = categorias e cores; Y = valores; Z =
+    3o eixo no 3D). As caixas 1D/2D/3D foram substituidas por uma so, "3D":
+    o resto sai dos tipos das colunas. Mudanca incompativel com a 0.1.x
+    (MAJOR 0): 1D e 2D deixam de existir como modos; X categorica agora
+    pode ser combinada com X numerica (cores) em todos os tipos; "nada
+    selecionado" nao plota mais a tabela inteira (pede uma selecao); a
+    coluna Class/Group continua colorindo o Scatter, e isso aparece na
+    linha "Interpretacao" (graph_core.py, GraphGenerator.py).
+  * Linha "Interpretacao" sob as listas mostra, ao vivo, o papel de cada
+    coluna ou o motivo de a selecao ser invalida; papeis que o grafico nao
+    usa (ex.: X numerica no Box Plot) agora avisam e pedem confirmacao em
+    vez de serem ignorados em silencio.
+  * Novos: Sankey e Sankey Chord; Transpose (a 1a coluna de rotulos nomeia
+    as colunas); mensagem com os valores vazios por coluna ao carregar;
+    texto com linhas e colunas da tabela; opcoes por tipo de grafico
+    (Statistic Single Value/Mean ± SD/Median ± IQR/Mode em Bar, Line e Area,
+    ordenar e Top N, tamanhos, opacidades, bins, Samples...); posicao da
+    legenda; legenda com as categorias; ordem de selecao das colunas = ordem no
+    grafico; colunas True/False e datas tratadas como categoricas; limite
+    de marcacoes com mensagem padrao (so o Scatter mostra todas as
+    instancias); rotulos de eixo padronizados e traduzidos.
+  * Layout igual ao da aba PLOT do CODRUG: linha do arquivo (botao, nome,
+    linhas/colunas e Transpose) no topo e dois grupos colapsaveis, "Opcoes
+    de Rotulos" (titulo e rotulos dos eixos) e "Opcoes do Grafico" (3D,
+    colunas, interpretacao, tipo e opcoes, tendencia, legenda e cores).
+  * Corrige Histogram e Density(KDE) por categoria: o 1o grupo, se tivesse
+    menos da metade das linhas, era tomado como coluna X e sumia (extract_x_y
+    agora so conta valores preenchidos); o Histogram usa as mesmas faixas em
+    todas as series; o Density usa grade fina por serie (picos estreitos nao
+    se perdem) e ganha a opcao "Peak = 1" para comparar formas.
+  * Bar, Statistic: as opcoes agora sao Single Value, Mean ± SD, Median ±
+    IQR e Mode. O desvio padrao (Mean ± SD) ou Q1 a Q3 (Median ± IQR) sao
+    desenhados no topo das barras e, com "Label mark", escritos acima
+    delas ("valor ± DP" ou "mediana [Q1; Q3]"); categoria com um so valor
+    fica sem marcacao. Single Value e o padrao quando cada categoria ocorre
+    uma vez (Mean ± SD quando alguma se repete) ate o usuario escolher; o
+    rotulo do eixo Y acompanha. O Line (X categorica) tambem desenha a
+    barra de erro em cada ponto, na cor da serie, e o rotulo traz o mesmo
+    texto; a Area usa so o valor central.
+  * Layout dos controles refeito (igual ao da aba PLOT do CODRUG).
+    "Dimensions" some e o checkbox 3D vira o titulo da lista Z ("[ ] Z
+    values"): marcado, habilita o Z e deixa o tipo so com Scatter. "Chart
+    type" e "Resolution (dpi)" ficam centralizados numa linha propria no
+    alto do grupo. Sem a palavra "Show", "Trend line", "Legend" e "Label
+    mark" formam uma coluna de checkboxes, cada um com a sua caixa a direita
+    (lista da tendencia, posicao da legenda e, no Label mark, uma spinbox de
+    0 a 10, rotulada "Decimals", com as casas decimais dos valores escritos
+    no grafico, padrao 2). A tendencia passa a ter checkbox (a lista deixa de
+    ter "None"). As cores (modo, paleta e "Pick color") ficam empilhadas a
+    direita dessa coluna, e as duas colunas ficam centralizadas, fora do
+    grid de "Select columns".
+  * A caixa com o nome do arquivo selecionado passa a ter largura fixa de
+    600 px, igual a do CODRUG (antes encolhia a cerca de um terco da linha).
+  * Codigo: plotagem separada em graph_core.py (sem Qt), copiado pelo
+    build_deb.sh; testes em Test/test_papeis.py e Test/test_ui.py.
+
+ -- Moisés Maia Neto <moimaian@gmail.com>  Sun, 15 Nov 2026 00:00:00 +0000
+
 graphgenerator (0.1.1-1) unstable; urgency=low
 
   * Corrige a instalacao em distros com Python "externally-managed" (PEP

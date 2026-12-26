@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Textos da interface em PT-BR / EN. A janela principal guarda o idioma
 atual (ver preferencias.py) e usa t(chave, idioma) para os textos fixos da
-barra superior e do formulário principal.
+barra superior, do formulário principal, das opções de cada tipo de gráfico,
+da linha de interpretação da seleção e das mensagens (erros de seleção,
+avisos de papéis ignorados, limites de legibilidade, valores vazios).
 
-Escopo desta tradução (ver README/commit para detalhes): a barra superior e
-os rótulos/botões estáticos do formulário. Os nomes técnicos que também são
-chaves de lógica (tipos de gráfico, paleta, modo de tendência) e as
-mensagens de validação dentro de generate_chart continuam só em inglês, para
-não arriscar dessincronizar texto de interface com strings usadas em
-comparações no código."""
+Os nomes técnicos que também são chaves de lógica (tipos de gráfico, paleta,
+modo de tendência, opções "Mean"/"Median"..., posições da legenda) continuam
+só em inglês, para não arriscar dessincronizar texto de interface com
+strings usadas em comparações no código."""
 
 IDIOMA_PADRAO = "pt"
 
@@ -22,24 +22,29 @@ _TEXTOS = {
 
     # --- Formulário principal -------------------------------------------
     "campo_titulo": {"pt": "Título:", "en": "Title:"},
-    "campo_arquivo": {"pt": "Arquivo de entrada (CSV/XLSX):", "en": "Input file (CSV/XLSX):"},
+    "grp_rotulos": {"pt": "Opções de Rótulos", "en": "Labels Options"},
+    "grp_grafico": {"pt": "Opções do Gráfico", "en": "Chart Options"},
     "botao_selecionar_arquivo": {"pt": "Selecionar arquivo…", "en": "Select data file…"},
     "opcional": {"pt": "Opcional", "en": "Optional"},
 
-    "campo_dimensoes": {"pt": "Dimensões:", "en": "Dimensions:"},
     "campo_selecionar_colunas": {"pt": "Selecionar colunas:", "en": "Select Columns:"},
     "campo_x": {
         "pt": "Valores de X (categóricos/numéricos):",
         "en": "X values (Categorical/Numerical):",
     },
     "campo_y": {"pt": "Valores de Y (só numéricos):", "en": "Y values (Only Numerical):"},
-    "campo_z": {"pt": "Valores de Z (só numéricos):", "en": "Z values (Only Numerical):"},
+    "campo_z": {"pt": "Valores de Z (só numéricos)", "en": "Z values (Only Numerical)"},
 
     "campo_tipo_grafico": {"pt": "Tipo de gráfico:", "en": "Chart type:"},
     "campo_resolucao": {"pt": "Resolução (dpi):", "en": "Resolution (dpi):"},
-    "campo_tendencia": {"pt": "Linha de tendência:", "en": "Select trendline:"},
-    "check_legenda": {"pt": "Mostrar legenda", "en": "Show legend"},
-    "check_rotulo": {"pt": "Mostrar valores nos pontos", "en": "Show label mark"},
+    "check_tendencia": {"pt": "Linha de tendência", "en": "Trend line"},
+    "check_legenda": {"pt": "Legenda", "en": "Legend"},
+    "check_rotulo": {"pt": "Valores nos pontos", "en": "Label mark"},
+    "campo_casas_decimais": {"pt": "Decimais", "en": "Decimals"},
+    "plot_tip_label_decimals": {
+        "pt": 'Casas decimais dos valores numéricos escritos no gráfico por "Valores nos pontos" (habilitado por "Valores nos pontos").',
+        "en": 'Decimal places of the numeric values written in the chart by "Label mark" (enabled by "Label mark").',
+    },
 
     "campo_cores": {"pt": "Cores:", "en": "Colors:"},
     "botao_escolher_cor": {"pt": "Escolher cor…", "en": "Pick color…"},
@@ -50,6 +55,172 @@ _TEXTOS = {
 
     "botao_gerar": {"pt": "Gerar gráfico", "en": "Generate chart"},
 }
+
+# --- Papéis das colunas, opções por tipo de gráfico, limites e mensagens (adicionados na versão 0.2.0) ---
+_TEXTOS.update({
+    'plot_chk_transpose': {'pt': 'Transpor', 'en': 'Transpose'},
+    'df_dims_cols': {'pt': '{n} Colunas', 'en': '{n} Columns'},
+    'df_dims_rows': {'pt': '{n} Linhas', 'en': '{n} Rows'},
+    'plot_tip_transpose': {'pt': 'Usa a tabela transposta: linhas viram colunas e colunas viram linhas. A primeira coluna da tabela transposta ("Index") guarda os nomes originais das colunas; as demais são nomeadas pelos números das linhas originais, a não ser que a primeira coluna do arquivo traga um rótulo de texto distinto para cada linha (nomes de alunos, de amostras...): então ela nomeia as colunas.', 'en': 'Use the transposed table: rows become columns and columns become rows. The first column of the transposed table ("Index") holds the original column names; the other columns are named after the original row numbers, unless the first column of the file holds a distinct text label for each row (student names, sample names...): then it names the columns instead.'},
+    'plot_tip_legend_pos': {'pt': 'Posição da legenda dentro do gráfico (habilitada por "Legenda").', 'en': 'Legend position inside the chart (enabled by "Legend").'},
+    'plot_default_ylabel_frequency': {'pt': 'Contagem', 'en': 'Count'},
+    'plot_msg_empty_values': {'pt': 'A tabela tem valores vazios ou nulos em {ncols} coluna(s) ({total} valor(es) no total).\nQuantidade por coluna (de {rows} linhas):\n\n{lines}', 'en': 'The table has empty or null values in {ncols} column(s) ({total} value(s) in total).\nCount per column (out of {rows} rows):\n\n{lines}'},
+    'plot_msg_empty_more': {'pt': '  ... e mais {n} coluna(s).', 'en': '  ... and {n} more column(s).'},
+    'plot_msg_empty_removed': {'pt': 'Removidas do arquivo por estarem totalmente vazias: {cols} coluna(s) e {rows} linha(s).', 'en': 'Removed from the file because they were completely empty: {cols} column(s) and {rows} row(s).'},
+    'plot_tip_dim_disabled': {'pt': 'Precisa de pelo menos {need} colunas numéricas; esta tabela tem {found}.', 'en': 'Needs at least {need} numeric columns; this table has {found}.'},
+    'plot_opt_samples': {'pt': 'Amostras:', 'en': 'Samples:'},
+    'plot_opt_samples_tip': {'pt': 'Amostra aleatória de N linhas (instâncias) do dataframe antes de plotar. 0 = usar todas as linhas. Uma nova amostra aleatória é sorteada a cada geração do gráfico.', 'en': 'Random sample of N rows (instances) drawn from the dataframe before plotting. 0 = use all rows. A new random sample is drawn every time the chart is generated.'},
+    'plot_opt_bar_width': {'pt': 'Largura da barra:', 'en': 'Bar width:'},
+    'plot_opt_bar_width_tip': {'pt': 'Largura total de cada grupo de barras (0,1 a 1; 1 = as barras se tocam).', 'en': 'Total width of each group of bars (0.1 to 1; 1 = the bars touch).'},
+    'plot_opt_bar_sort': {'pt': 'Ordenar:', 'en': 'Sort:'},
+    'plot_opt_bar_sort_tip': {'pt': 'Ordena as barras pelo valor da primeira coluna Y (ou pela contagem de cada classe, quando o Y está vazio; com X categórico e Y numérico, pela estatística da primeira coluna Y): crescente = da menor para a maior, decrescente = da maior para a menor.', 'en': 'Sorts the bars by the value of the first Y column (or by the count of each class, when Y is empty; with a categorical X and a numeric Y, by the statistic of the first Y column): ascending = smallest to largest, descending = largest to smallest.'},
+    'plot_opt_bar_stat': {'pt': 'Estatística:', 'en': 'Statistic:'},
+    'plot_opt_bar_stat_tip': {'pt': 'Bar com X categórico e Y numérico: cada barra é a Média, Mediana ou Moda dos valores de Y daquela categoria, e a escala do eixo Y acompanha esses valores, a partir de zero. Com Valores nos pontos, cada barra recebe o valor e o desvio padrão (valor ± DP). "Single value" serve para categorias que ocorrem uma única vez: a barra é esse valor e o rótulo mostra só o valor, sem ± DP (se alguma categoria se repetir, uma mensagem pede outra estatística). Com o Y vazio, as barras são a contagem de cada categoria.', 'en': 'Bar with a categorical X and a numeric Y: each bar is the Mean, Median or Mode of the Y values of that category, and the Y axis scale follows those values, starting at zero. With Label mark, each bar is labelled with the value and the standard deviation (value ± SD). "Single value" is for categories that occur only once: the bar is that value and the label shows only the value, without ± SD (if a category repeats, a message asks for another statistic). With Y empty the bars are the count of each category.'},
+    'plot_ylabel_stat_mean': {'pt': 'Média', 'en': 'Mean'},
+    'plot_ylabel_stat_median': {'pt': 'Mediana', 'en': 'Median'},
+    'plot_ylabel_stat_mode': {'pt': 'Moda', 'en': 'Mode'},
+    'plot_ylabel_stat_single': {'pt': 'Valor', 'en': 'Value'},
+    'plot_ylabel_stat_mean_sd': {'pt': 'Média ± DP', 'en': 'Mean ± SD'},
+    'plot_ylabel_stat_median_iqr': {'pt': 'Mediana ± IQR', 'en': 'Median ± IQR'},
+    'plot_msg_single_value_repeated': {'pt': 'A estatística "Single Value" exige que cada categoria ocorra uma única vez (um único valor numérico por barra), mas estas ocorrem mais de uma vez (ocorrências entre parênteses):\n\n{repeated}\n\nEscolha Mean ± SD, Median ± IQR ou Mode em "Estatística" para resumir os valores repetidos.', 'en': 'The statistic "Single Value" needs each category to occur only once (a single numeric value per bar), but these occur more than once (occurrences in parentheses):\n\n{repeated}\n\nChoose Mean ± SD, Median ± IQR or Mode in "Statistic" to summarize the repeated values.'},
+    'plot_ylabel_stat_of': {'pt': ' de {y}', 'en': ' of {y}'},
+    'plot_msg_too_many_marks': {'pt': 'O gráfico {chart} teria {n} {what}, acima do limite de {max} para um gráfico legível.\n\n{tip}', 'en': 'The {chart} chart would show {n} {what}, above the limit of {max} for a legible chart.\n\n{tip}'},
+    'plot_marks_what_bars': {'pt': 'barras', 'en': 'bars'},
+    'plot_marks_what_points': {'pt': 'pontos por série', 'en': 'points per series'},
+    'plot_marks_what_rows': {'pt': 'linhas', 'en': 'rows'},
+    'plot_marks_what_labels': {'pt': 'valores escritos', 'en': 'value labels'},
+    'plot_marks_what_series': {'pt': 'séries (cores)', 'en': 'series (colours)'},
+    'plot_marks_tip_series': {'pt': 'Selecione colunas categóricas com menos categorias ou menos colunas Y.', 'en': 'Select categorical columns with fewer categories, or fewer Y columns.'},
+    'plot_marks_what_boxes': {'pt': 'caixas', 'en': 'boxes'},
+    'plot_marks_tip_bars': {'pt': 'Use Top N, a opção Amostras ou colunas com menos categorias (só o Scatter pode mostrar todas as instâncias). Com X categórico e Y numérico, o Bar mostra uma barra por categoria (Média, Mediana ou Moda) em vez de uma por linha.', 'en': 'Use Top N, the Samples option, or columns with fewer categories (only the Scatter chart can show every instance). With a categorical X and a numeric Y, the Bar shows one bar per category (Mean, Median or Mode) instead of one per row.'},
+    'plot_marks_tip_points': {'pt': 'Use a opção Amostras para plotar menos linhas, ou escolha o gráfico Scatter (o único que pode mostrar todas as instâncias).', 'en': 'Use the Samples option to plot fewer rows, or choose the Scatter chart (the only one that can show every instance).'},
+    'plot_marks_tip_rows': {'pt': 'Use a opção Amostras para mostrar menos linhas (só o Scatter pode mostrar todas as instâncias).', 'en': 'Use the Samples option to show fewer rows (only the Scatter chart can show every instance).'},
+    'plot_marks_tip_labels': {'pt': 'Desmarque Valores nos pontos ou use a opção Amostras para plotar menos linhas.', 'en': 'Turn off Label mark, or use the Samples option to plot fewer rows.'},
+    'plot_marks_tip_boxes': {'pt': 'Selecione menos colunas Y ou um X categórico com menos grupos.', 'en': 'Select fewer Y columns, or a categorical X with fewer groups.'},
+    'plot_opt_bar_top': {'pt': 'Top N:', 'en': 'Top N:'},
+    'plot_opt_bar_top_tip': {'pt': 'Mostra só as N barras de maior valor - com o Y vazio, as N classes com maior contagem (ou estatística) - e depois aplica a ordem de Ordenar (0 = todas as barras).', 'en': 'Shows only the N bars with the largest values - with Y empty, the N classes with the highest count (or statistic) - and then applies the Sort order (0 = all bars).'},
+    'plot_opt_line_width': {'pt': 'Espessura da linha:', 'en': 'Line width:'},
+    'plot_opt_line_width_tip': {'pt': 'Espessura das linhas.', 'en': 'Thickness of the lines.'},
+    'plot_opt_marker_size': {'pt': 'Tamanho do marcador:', 'en': 'Marker size:'},
+    'plot_opt_marker_size_tip': {'pt': 'Tamanho dos marcadores sobre a linha (0 = sem marcadores).', 'en': 'Size of the point markers on the line (0 = no markers).'},
+    'plot_opt_point_size': {'pt': 'Tamanho do ponto:', 'en': 'Point size:'},
+    'plot_opt_point_size_tip': {'pt': 'Tamanho dos pontos do scatter.', 'en': 'Size of the scatter points.'},
+    'plot_opt_point_alpha': {'pt': 'Opacidade:', 'en': 'Opacity:'},
+    'plot_opt_point_alpha_tip': {'pt': 'Opacidade dos pontos (0,1 = muito transparente, 1 = sólido). Valores menores revelam pontos sobrepostos.', 'en': 'Opacity of the points (0.1 = very transparent, 1 = solid). Lower values reveal overlapping points.'},
+    'plot_opt_area_stacked_alpha': {'pt': 'Opacidade:', 'en': 'Opacity:'},
+    'plot_opt_area_stacked_alpha_tip': {'pt': 'Opacidade das áreas empilhadas.', 'en': 'Opacity of the stacked areas.'},
+    'plot_opt_area_overlap_alpha': {'pt': 'Opacidade:', 'en': 'Opacity:'},
+    'plot_opt_area_overlap_alpha_tip': {'pt': 'Opacidade das áreas sobrepostas.', 'en': 'Opacity of the overlapped areas.'},
+    'plot_opt_box_whisker': {'pt': 'Limiar:', 'en': 'Threshold:'},
+    'plot_opt_box_whisker_tip': {'pt': 'Comprimento do bigode como múltiplo da amplitude interquartil (IQR). Valores além de Q1 - limiar x IQR ou Q3 + limiar x IQR são desenhados como outliers. 1,5 é o valor usual.', 'en': 'Whisker length as a multiple of the interquartile range (IQR). Values beyond Q1 - threshold x IQR or Q3 + threshold x IQR are drawn as outliers. 1.5 is the usual value.'},
+    'plot_opt_box_width': {'pt': 'Largura da caixa:', 'en': 'Box width:'},
+    'plot_opt_box_width_tip': {'pt': 'Largura de cada caixa.', 'en': 'Width of each box.'},
+    'plot_opt_box_outliers': {'pt': 'Mostrar outliers', 'en': 'Show outliers'},
+    'plot_opt_box_outliers_tip': {'pt': 'Desenha (ou oculta) os pontos além dos bigodes.', 'en': 'Draws (or hides) the points beyond the whiskers.'},
+    'plot_opt_heat_normalize': {'pt': 'Normalizar:', 'en': 'Normalize:'},
+    'plot_opt_heat_normalize_tip': {'pt': 'Reescala cada coluna antes de desenhar: Min-Max (0 a 1) ou Z-score (média 0, DP 1). Útil quando as colunas têm escalas diferentes.', 'en': 'Rescales each column before drawing: Min-Max (0 to 1) or Z-score (mean 0, SD 1). Useful when the columns have different scales.'},
+    'plot_opt_heat_colorbar': {'pt': 'Barra de cores', 'en': 'Colorbar'},
+    'plot_opt_heat_colorbar_tip': {'pt': 'Mostra a escala de cores ao lado do mapa de calor.', 'en': 'Shows the colour scale next to the heatmap.'},
+    'plot_opt_violin_width': {'pt': 'Largura do violino:', 'en': 'Violin width:'},
+    'plot_opt_violin_width_tip': {'pt': 'Largura máxima de cada violino.', 'en': 'Maximum width of each violin.'},
+    'plot_opt_violin_bw': {'pt': 'Largura de banda:', 'en': 'Bandwidth:'},
+    'plot_opt_violin_bw_tip': {'pt': 'Suavização da estimativa de densidade (maior = mais suave). 0 = automática (regra de Scott).', 'en': "Smoothing of the density estimate (larger = smoother). 0 = automatic (Scott's rule)."},
+    'plot_opt_violin_median': {'pt': 'Mostrar mediana', 'en': 'Show median'},
+    'plot_opt_violin_median_tip': {'pt': 'Desenha a linha da mediana de cada violino.', 'en': 'Draws the median line of each violin.'},
+    'plot_opt_violin_extrema': {'pt': 'Mostrar extremos', 'en': 'Show extrema'},
+    'plot_opt_violin_extrema_tip': {'pt': 'Desenha o mínimo e o máximo de cada violino.', 'en': 'Draws the minimum and maximum of each violin.'},
+    'plot_opt_hist_bins': {'pt': 'Classes:', 'en': 'Bins:'},
+    'plot_opt_hist_bins_tip': {'pt': 'Número de classes (bins) do histograma.', 'en': 'Number of bins (classes) of the histogram.'},
+    'plot_opt_hist_density': {'pt': 'Densidade', 'en': 'Density'},
+    'plot_opt_hist_density_tip': {'pt': 'Normaliza o histograma para que a área seja 1 (em vez de mostrar contagens).', 'en': 'Normalises the histogram so that its area is 1 (instead of showing counts).'},
+    'plot_opt_hist_cumulative': {'pt': 'Acumulado', 'en': 'Cumulative'},
+    'plot_opt_hist_cumulative_tip': {'pt': 'Mostra o histograma acumulado.', 'en': 'Shows the cumulative histogram.'},
+    'plot_opt_kde_bw': {'pt': 'Largura de banda ×:', 'en': 'Bandwidth ×:'},
+    'plot_opt_kde_bw_tip': {'pt': 'Multiplicador da largura de banda automática (regra de Silverman): abaixo de 1 acompanha mais os dados, acima de 1 suaviza mais.', 'en': "Multiplier of the automatic bandwidth (Silverman's rule): below 1 follows the data more closely, above 1 smooths more."},
+    'plot_opt_kde_points': {'pt': 'Pontos da grade:', 'en': 'Grid points:'},
+    'plot_opt_kde_points_tip': {'pt': 'Número de pontos em que a densidade é calculada.', 'en': 'Number of points where the density is evaluated.'},
+    'plot_opt_kde_fill': {'pt': 'Preencher área', 'en': 'Fill area'},
+    'plot_opt_kde_fill_tip': {'pt': 'Preenche a área sob cada curva.', 'en': 'Fills the area under each curve.'},
+    'plot_opt_sankey_top': {'pt': 'Top categorias:', 'en': 'Top categories:'},
+    'plot_opt_sankey_top_tip': {'pt': "Sankey: mantém só as N categorias mais frequentes de cada coluna selecionada em X (1 a 30). As linhas com alguma categoria de fora não são desenhadas. Com um Y numérico (peso) selecionado, 'mais frequente' significa a maior soma de peso.", 'en': "Sankey: keeps only the N most frequent categories of each column selected in X (1 to 30). Rows with a category left out are not drawn. When a numeric Y (weight) is selected, 'most frequent' means the largest total weight."},
+    'plot_opt_sankey_sort': {'pt': 'Ordenar:', 'en': 'Sort:'},
+    'plot_opt_sankey_sort_tip': {'pt': 'Ordem dos nós em cada etapa. None = ordem de aparição nos dados; Ascending / Descending = pelo fluxo (número de linhas ou soma do Y, quando há peso). As etapas seguem a ordem em que você selecionou as colunas de X.', 'en': 'Order of the nodes in each stage. None = order of appearance in the data; Ascending / Descending = by flow (number of rows, or the sum of Y when a weight is selected). The stages follow the order in which you selected the X columns.'},
+    'plot_opt_chord_sort': {'pt': 'Ordenar:', 'en': 'Sort:'},
+    'plot_opt_chord_sort_tip': {'pt': 'Ordem das categorias no círculo. None = ordem de aparição (colunas de X na ordem em que você as selecionou); Ascending / Descending = pelo fluxo total (entrada + saída; soma do Y quando há peso).', 'en': 'Order of the categories around the circle. None = order of appearance (X columns in the order you selected them); Ascending / Descending = by total flow (in + out; the sum of Y when a weight is selected).'},
+    'plot_opt_sankey_orient': {'pt': 'Orientação:', 'en': 'Orientation:'},
+    'plot_opt_sankey_orient_tip': {'pt': 'Direção do Sankey: Horizontal = etapas da esquerda para a direita; Vertical = etapas de cima para baixo.', 'en': 'Sankey direction: Horizontal = stages from left to right; Vertical = stages from top to bottom.'},
+    'plot_opt_chord_top': {'pt': 'Top categorias:', 'en': 'Top categories:'},
+    'plot_opt_chord_top_tip': {'pt': 'Sankey Chord: mantém só as N categorias de maior fluxo total (entrada + saída), de 2 a 30. As ligações com uma categoria de fora não são desenhadas. Com um Y numérico (peso), o fluxo é a soma do peso.', 'en': 'Sankey Chord: keeps only the N categories with the largest total flow (in + out), from 2 to 30. Links to a category left out are not drawn. With a numeric Y (weight), the flow is the sum of the weight.'},
+    'plot_opt_chord_alpha': {'pt': 'Opacidade das faixas:', 'en': 'Ribbon opacity:'},
+    'plot_opt_chord_alpha_tip': {'pt': 'Opacidade das faixas do Sankey Chord.', 'en': 'Opacity of the Sankey Chord ribbons.'},
+    'plot_opt_chord_gap': {'pt': 'Espaço (graus):', 'en': 'Gap (degrees):'},
+    'plot_opt_chord_gap_tip': {'pt': 'Espaço vazio entre os arcos de categorias vizinhas, em graus.', 'en': 'Empty space between the arcs of neighbouring categories, in degrees.'},
+    'plot_opt_chord_self': {'pt': 'Autoligações', 'en': 'Self-links'},
+    'plot_opt_chord_self_tip': {'pt': 'Desenha as ligações que voltam para a própria categoria (mesmo nome na origem e no destino).', 'en': 'Draws the links that go from a category back to itself (the same name in source and target).'},
+    'plot_opt_sankey_alpha': {'pt': 'Opacidade das faixas:', 'en': 'Ribbon opacity:'},
+    'plot_opt_sankey_alpha_tip': {'pt': 'Opacidade das faixas do Sankey.', 'en': 'Opacity of the Sankey ribbons.'},
+    'plot_opt_samples_all': {'pt': 'Todas', 'en': 'All'},
+
+    'rl_interp': {'pt': 'Interpretação:', 'en': 'Interpretation:'},
+    'rl_role_axis': {'pt': 'eixo X', 'en': 'X axis'},
+    'rl_role_y': {'pt': 'eixo Y', 'en': 'Y axis'},
+    'rl_role_z': {'pt': 'eixo Z', 'en': 'Z axis'},
+    'rl_role_colors': {'pt': 'cores', 'en': 'colors'},
+    'rl_role_colors_auto': {'pt': 'cores (coluna de classe)', 'en': 'colors (class column)'},
+    'rl_role_values': {'pt': 'valores', 'en': 'values'},
+    'rl_role_groups': {'pt': 'grupos', 'en': 'groups'},
+    'rl_role_count': {'pt': 'contagem de', 'en': 'count of'},
+    'rl_role_stages': {'pt': 'etapas', 'en': 'stages'},
+    'rl_role_weight': {'pt': 'peso', 'en': 'weight'},
+    'rl_role_stat': {'pt': 'estatística', 'en': 'statistic'},
+    'rl_err_nothing': {'pt': 'Selecione pelo menos uma coluna em X ou em Y.', 'en': 'Select at least one column in X or Y.'},
+    'rl_err_need_x': {'pt': 'O {chart} precisa de uma coluna em X: a coluna numérica do eixo ou as categorias.', 'en': '{chart} needs a column in X: the numeric axis column or the categories.'},
+    'rl_err_y_numeric': {'pt': 'As colunas de Y (e Z) precisam ser numéricas. Não numéricas: {cols}', 'en': 'Y (and Z) columns must be numeric. Non-numeric: {cols}'},
+    'rl_err_one_numeric_x': {'pt': 'O {chart} aceita no máximo UMA coluna numérica em X (a do eixo). Colunas numéricas em X: {cols}. Mova as demais para Y.', 'en': '{chart} accepts at most ONE numeric column in X (the axis one). Numeric columns in X: {cols}. Move the others to Y.'},
+    'rl_err_count_numeric_x': {'pt': 'Com o Y vazio, o {chart} conta as categorias de X, mas esta(s) coluna(s) é(são) numérica(s): {cols}. Selecione em Y a coluna numérica com os valores ou use colunas categóricas em X.', 'en': 'With Y empty, {chart} counts the categories of X, but these column(s) are numeric: {cols}. Select the numeric column with the values in Y, or use categorical columns in X.'},
+    'rl_err_need_numeric': {'pt': 'O {chart} resume valores numéricos: selecione pelo menos UMA coluna numérica em Y (ou em X, com o Y vazio). Colunas categóricas em X agrupam os valores.', 'en': '{chart} summarizes numeric values: select at least ONE numeric column in Y (or in X, with Y empty). Categorical columns in X group the values.'},
+    'rl_err_flow_two_x': {'pt': 'O {chart} precisa de pelo menos DUAS colunas em X (as etapas do diagrama; no Chord, origem e destino).', 'en': '{chart} needs at least TWO columns in X (the stages of the diagram; in the Chord, source and target).'},
+    'rl_err_flow_one_y': {'pt': 'O {chart} aceita no máximo UMA coluna em Y (o peso numérico de cada fluxo). Deixe o Y vazio para contar linhas.', 'en': '{chart} accepts at most ONE column in Y (the numeric weight of each flow). Leave Y empty to count rows.'},
+    'rl_err_3d_select': {'pt': 'No 3D, selecione exatamente UMA coluna numérica em X (o eixo), UMA em Y e UMA em Z. Colunas categóricas em X colorem os pontos.', 'en': 'In 3D, select exactly ONE numeric column in X (the axis), ONE in Y and ONE in Z. Categorical columns in X color the points.'},
+    'rl_err_no_values': {'pt': 'As colunas selecionadas não têm valores válidos para este gráfico.', 'en': 'The selected columns have no valid values for this chart.'},
+    'rl_err_too_many_groups': {'pt': "A coluna '{col}' tem {n} grupos; o {chart} suporta até {max}. Escolha outra coluna em X ou reduza as categorias.", 'en': "Column '{col}' has {n} groups; {chart} supports up to {max}. Choose another column in X or reduce the categories."},
+    'rl_note_numx_ignored': {'pt': 'O {chart} desenha só os valores de Y: a(s) coluna(s) numérica(s) em X ({cols}) não será(ão) usada(s).', 'en': '{chart} draws only the Y values: the numeric column(s) in X ({cols}) will not be used.'},
+    'rl_note_catx_ignored': {'pt': 'O {chart} não usa colunas categóricas: {cols} será(ão) ignorada(s).', 'en': '{chart} does not use categorical columns: {cols} will be ignored.'},
+    'rl_notice_title': {'pt': 'Aviso', 'en': 'Notice'},
+    'rl_notice_question': {'pt': 'Continuar mesmo assim?', 'en': 'Continue anyway?'},
+    'rl_default_values': {'pt': 'Valores', 'en': 'Values'},
+    'rl_default_category': {'pt': 'Categoria', 'en': 'Category'},
+    'rl_default_density': {'pt': 'Densidade', 'en': 'Density'},
+    'rl_msg_no_file': {'pt': 'Selecione um arquivo CSV ou XLSX.', 'en': 'Please select a CSV or XLSX file.'},
+    'rl_msg_no_dpi': {'pt': 'Informe a resolução (dpi).', 'en': 'Please enter the resolution (dpi).'},
+    'rl_msg_bad_dpi': {'pt': 'A resolução (dpi) deve ser um número inteiro válido (por exemplo, 300).', 'en': 'DPI must be a valid integer (e.g., 300).'},
+    'rl_msg_chart_error': {'pt': 'Não foi possível gerar o gráfico ({chart}): {e}', 'en': 'Could not generate the chart ({chart}): {e}'},
+    'rl_msg_read_error': {'pt': 'Erro ao ler o arquivo: {e}', 'en': 'File read error: {e}'},
+    'rl_msg_3d_trend_ignored': {'pt': 'A linha de tendência não vale no Scatter 3D e será ignorada.', 'en': 'Trendline is not supported in 3D scatter. It will be ignored.'},
+    'rl_msg_df_empty': {'pt': 'O arquivo selecionado está vazio.', 'en': 'The selected file is empty.'},
+    'msg_titulo_aviso': {'pt': 'Aviso', 'en': 'Warning'},
+    'msg_titulo_info': {'pt': 'Informação', 'en': 'Info'},
+    'msg_titulo_erro': {'pt': 'Erro', 'en': 'Error'},
+    'rl_tip_lists': {'pt': 'Segure Ctrl (ou Shift) para marcar várias colunas. A ordem em que você as marca é a ordem usada no gráfico (etapas do Sankey, origem e destino do Chord, séries, barras, caixas...), a menos que um Sort imponha a ordem pelo valor.\\n\\nPapéis: X numérica = eixo; X categórica = categorias e cores; Y = valores; Z = terceiro eixo (3D).', 'en': 'Hold Ctrl (or Shift) to select several columns. The order in which you select them is the order used in the chart (Sankey stages, Chord source and target, series, bars, boxes...), unless a Sort imposes the order by value.\\n\\nRoles: numeric X = axis; categorical X = categories and colors; Y = values; Z = third axis (3D).'},
+    'rl_tip_3d': {'pt': 'Scatter 3D: uma coluna numérica em X (o eixo), uma em Y e uma em Z. Colunas categóricas em X colorem os pontos.', 'en': '3D Scatter: one numeric column in X (the axis), one in Y and one in Z. Categorical columns in X color the points.'},
+    'rl_tip_chart_type': {'pt': 'Bar, Line, Scatter, Area: X numérica = eixo, X categórica = categorias (as demais categóricas viram cores), Y = valores (Y vazio = contagem das categorias). Box Plot, Violin, Histogram, Density, Heatmap: os valores são o Y (ou as numéricas de X com o Y vazio); X categórico agrupa. Sankey e Sankey Chord: todas as colunas de X são as etapas; Y (opcional) = peso. A linha Interpretação mostra como a seleção será lida.', 'en': 'Bar, Line, Scatter, Area: numeric X = axis, categorical X = categories (the other categorical columns become colors), Y = values (empty Y = count of categories). Box Plot, Violin, Histogram, Density, Heatmap: the values are Y (or the numeric X columns with Y empty); categorical X groups. Sankey and Sankey Chord: all X columns are the stages; Y (optional) = weight. The Interpretation line shows how the selection will be read.'},
+    'rl_btn_color_chosen': {'pt': 'Cor: {color}', 'en': 'Color: {color}'},
+    'rl_check_legend_pos_label': {'pt': 'Posição da legenda', 'en': 'Legend position'},
+
+})
+
+_TEXTOS.update({
+    'plot_opt_bar_stat_tip': {
+        'pt': 'Resume os valores de Y de cada categoria (ou valor de X). Single Value: o próprio valor, para categorias que ocorrem uma única vez (escolhido automaticamente nesse caso; se alguma se repetir, uma mensagem pede outra estatística). Mean ± SD: a média, com o desvio padrão marcado (no topo da barra ou como barra de erro no ponto da linha). Median ± IQR: a mediana, com a marcação de Q1 a Q3. Mode: a moda. Com Valores nos pontos, o rótulo traz o valor e a dispersão (valor ± DP ou mediana [Q1; Q3]). Categorias com um único valor ficam sem marcação. A Area usa só o valor central. Vale para Bar, Line e Area com X categórico e para o Bar com X numérico; Y vazio = contagem das categorias.',
+        'en': 'Summarizes the Y values of each category (or X value). Single Value: the value itself, for categories that occur only once (chosen automatically in that case; if a category repeats, a message asks for another statistic). Mean ± SD: the mean, with the standard deviation marked (on top of the bar, or as an error bar on the line point). Median ± IQR: the median, with a mark from Q1 to Q3. Mode: the mode. With Label mark, the label shows the value and the spread (value ± SD or median [Q1; Q3]). Categories with a single value get no mark. The Area uses only the central value. It applies to Bar, Line and Area with a categorical X and to the Bar with a numeric X; empty Y = count of the categories.',
+    },
+})
+
+_TEXTOS.update({
+    'plot_opt_kde_peak': {'pt': 'Pico = 1', 'en': 'Peak = 1'},
+    'plot_opt_kde_peak_tip': {'pt': 'Ajusta cada curva para que o seu ponto mais alto seja 1, a fim de comparar as FORMAS de grupos cujos valores têm dispersões muito diferentes (um grupo estreito, caso contrário, tem uma curva muito mais alta e os mais largos parecem planos).', 'en': 'Scales each curve so that its highest point is 1, to compare the SHAPES of groups whose values have very different spreads (a narrow group otherwise has a much taller curve, and the wider ones look flat).'},
+    'rl_default_density_peak': {'pt': 'Densidade relativa (pico = 1)', 'en': 'Relative density (peak = 1)'},
+})
 
 
 def t(chave, idioma, **kwargs):
